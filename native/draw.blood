@@ -1,0 +1,304 @@
+/// Drawing. Order is paint order: grid, low edges, nodes, raised edges, then the open connection.
+namespace bf.view
+
+/// Distance from the world box's corner to the pane's. `ui` clamps negative padding, so nodes that
+/// hang off the left or top edge are placed inside a box that starts this far outside the pane.
+const WORLD: f32 = 65536.0
+
+fn pt(p: bf.Pt) -> ui.canvas.Pt { ui.canvas.Pt { x: p.x.to_f32(), y: p.y.to_f32() } }
+
+fn fade(k: ui.Color, a: f32) -> ui.Color { ui.Color { a, ..k } }
+
+/// Draws the canvas in a box of `size`. `body` fills each visible node; it draws at the node's own
+/// size and the canvas scales it. `wrap` turns a canvas event into the app's message.
+@inline
+pub fn Canvas.draw<Msg>(c: Canvas, mut v: ui.View<Msg>, key: str, size: ui.Size, wrap: |Event| -> Msg, body: |mut ui.View<Msg>, move Body| -> ()) {
+    let outer: ui.Group = c.open_pane(mut v, key, size)
+    let shown: Vec<u32> = if c.flow.view.zoom < c.detail_zoom { [] } else { c.shown_nodes(size) }
+    let world: (ui.Group, ui.Group) = open_world(mut v)
+    let scale: ui.StyleId = c.node_style(mut v)
+    for i in shown {
+        let at: u64 = i.to_u64()
+        let groups: (ui.Group, ui.Group) = c.open_node(mut v, at, scale)
+        body(mut v, c.body_of(at))
+        c.close_node(mut v, at, move groups)
+    }
+    v.end(move world.1)
+    v.end(move world.0)
+    c.close_pane(mut v, size, move outer)
+    v.on_input() { move e =>
+        if Event.of(e) is .Some(ev) { ui.Reply.Send(wrap(ev)) } else { ui.Reply.Pass }
+    }
+}
+
+pub fn Canvas.open_pane<Msg>(c: Canvas, mut v: ui.View<Msg>, key: str, size: ui.Size) -> ui.Group {
+    let style: ui.StyleId = v.style(ui.Style { bg: .Some(c.look.pane), clip_children: true, transition: .Snap, snap_children: true })
+    let g: ui.Group = v.open_stack(key, ui.Box { style, ..ui.Box.fixed(size.w, size.h) })
+    if c.pointing {
+        // Moves the focus ring to a shape outside the pane, where it is clipped away.
+        let pane: ui.Id = v.scope_id()
+        let ring: ui.StyleId = v.style(ui.Style { focus_for: pane })
+        let far: ui.Group = v.open_stack("ring", ui.Box { pad: ui.Insets { left: size.w + 50.0 }, ..ui.Box.hug() })
+        v.rect("at", ui.Box { style: ring, ..ui.Box.fixed(1.0, 1.0) })
+        v.end(move far)
+    }
+    c.paint_grid(mut v, size)
+    if c.flow.view.zoom < c.detail_zoom { c.paint_far(mut v, size) }
+    c.stroke_edges(mut v, "edges", size, false)
+    g
+}
+
+pub fn Canvas.close_pane<Msg>(c: Canvas, mut v: ui.View<Msg>, size: ui.Size, move g: ui.Group) {
+    c.stroke_edges(mut v, "raised", size, true)
+    c.stroke_link(mut v, size)
+    if c.gesture is .Box { x, y } {
+        let r: ui.Rect = ui.Rect.new(std.f64.min(x, c.px).to_f32(), std.f64.min(y, c.py).to_f32(), std.f64.abs(c.px - x).to_f32(), std.f64.abs(c.py - y).to_f32())
+        let top: ui.Group = v.open_stack("box", ui.Box.fill())
+        let _ = v.paint_rect(ui.PaintRect { at: r, fill: fade(c.look.accent, 0.08), border_w: 1.0, border_color: fade(c.look.accent, 0.8) })
+        v.end(move top)
+    }
+    v.end(move g)
+}
+
+pub fn open_world<Msg>(mut v: ui.View<Msg>) -> (ui.Group, ui.Group) {
+    // Zero-sized with its content anchored at the end, so the world box starts at -WORLD.
+    let anchor: ui.Group = v.open_row("anchor", ui.Box { justify: .End, align: .End, ..ui.Box.fixed(0.0, 0.0) })
+    let inner: ui.Group = v.open_stack("world", ui.Box.fixed(WORLD, WORLD))
+    (move anchor, move inner)
+}
+
+pub fn Canvas.node_style<Msg>(c: Canvas, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { scale: c.flow.view.zoom.to_f32(), anchor_x: 0.0, anchor_y: 0.0, transition: .Snap, snap_children: true })
+}
+
+pub fn Canvas.body_of(c: Canvas, i: u64) -> Body {
+    let dragging: bool = false
+    if c.gesture is .Drag { for it in c.flow.drag.items { if it.slot.to_u64() == i { dragging = true } } }
+    Body { key: c.keys[i], w: c.flow.w[i].to_f32(), h: c.flow.h[i].to_f32(), selected: c.flow.nodes[i].has(bf.SELECTED), dragging, zoom: c.flow.view.zoom.to_f32() }
+}
+
+/// Visible nodes, lowest first.
+pub fn Canvas.shown_nodes(c: Canvas, size: ui.Size) -> Vec<u32> {
+    let list: Vec<u32> = Vec.filled<u32>(c.keys.len(), 0)
+    list.truncate(c.flow.visible(size.w.to_f64(), size.h.to_f64(), PORT_SIZE, mut list))
+    list.sort_by() { a, b =>
+        let za: f64 = c.flow.z[a.to_u64()]
+        let zb: f64 = c.flow.z[b.to_u64()]
+        if za < zb { std.Ordering.Less } else if za > zb { std.Ordering.Greater } else { a.cmp(b) }
+    }
+    list
+}
+
+pub fn Canvas.open_node<Msg>(c: Canvas, mut v: ui.View<Msg>, i: u64, style: ui.StyleId) -> (ui.Group, ui.Group) {
+    let z: f64 = c.flow.view.zoom
+    let w: f32 = c.flow.w[i].to_f32()
+    let h: f32 = c.flow.h[i].to_f32()
+    let pad: ui.Insets = ui.Insets { left: WORLD + (c.flow.x[i] * z + c.flow.view.x).to_f32(), top: WORLD + (c.flow.y[i] * z + c.flow.view.y).to_f32() }
+    let place: ui.Group = v.open_stack_ix(c.keys[i], ui.Box { pad, ..ui.Box.hug() })
+    let node: ui.Group = v.open_stack("node", ui.Box { style, ..ui.Box.fixed(w, h) })
+    if c.cards[i] {
+        let on: bool = c.flow.nodes[i].has(bf.SELECTED)
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(0.0, 0.0, w, h), fill: c.look.card, radius: 4.0
+            border_w: if on { 1.5 } else { 1.0 }, border_color: if on { c.look.accent } else { c.look.border }
+        })
+    }
+    (move place, move node)
+}
+
+pub fn Canvas.close_node<Msg>(c: Canvas, mut v: ui.View<Msg>, i: u64, move g: (ui.Group, ui.Group)) {
+    let s: bf.Span = c.flow.spans[i]
+    if c.connectable && s.len > 0 {
+        let dots: ui.Group = v.open_stack("ports", ui.Box.fill())
+        for k in s.at.to_u64()..s.end() {
+            let p: bf.Handle = c.flow.pool[k]
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(p.x.to_f32() + 1.0, p.y.to_f32() + 1.0, 6.0, 6.0), fill: c.look.port, radius: 3.0
+                border_w: 1.0, border_color: c.look.card
+            })
+        }
+        v.end(move dots)
+    }
+    v.end(move g.1)
+    v.end(move g.0)
+}
+
+fn Canvas.paint_grid<Msg>(c: Canvas, mut v: ui.View<Msg>, size: ui.Size) {
+    let z: f64 = c.flow.view.zoom
+    let step: f64 = c.grid * z
+    if step < 6.0 { return }
+    let x: f64 = c.flow.view.x - step * std.f64.floor(c.flow.view.x / step)
+    while x < size.w.to_f64() {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x.to_f32(), 0.0, 1.0, size.h), fill: c.look.grid })
+        x += step
+    }
+    let y: f64 = c.flow.view.y - step * std.f64.floor(c.flow.view.y / step)
+    while y < size.h.to_f64() {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y.to_f32(), size.w, 1.0), fill: c.look.grid })
+        y += step
+    }
+}
+
+/// Paints all visible nodes as rectangles, when zoomed out too far to read them.
+fn Canvas.paint_far<Msg>(c: Canvas, mut v: ui.View<Msg>, size: ui.Size) {
+    let z: f64 = c.flow.view.zoom
+    let shown: Vec<u32> = c.shown_nodes(size)
+    for s in shown {
+        let i: u64 = s.to_u64()
+        let on: bool = c.flow.nodes[i].has(bf.SELECTED)
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new((c.flow.x[i] * z + c.flow.view.x).to_f32(), (c.flow.y[i] * z + c.flow.view.y).to_f32(), (c.flow.w[i] * z).to_f32(), (c.flow.h[i] * z).to_f32())
+            fill: c.look.card, radius: 1.0, border_w: 0.5, border_color: if on { c.look.accent } else { c.look.border }
+        })
+    }
+}
+
+/// Draws the visible edges, either those below the nodes or those above. A `ui` canvas holds 256
+/// strokes and a curve takes up to 16, so the edges are spread over as many canvases as needed.
+fn Canvas.stroke_edges<Msg>(c: Canvas, mut v: ui.View<Msg>, name: str, size: ui.Size, raised: bool) {
+    if c.flow.edges.len() == 0 { return }
+    let list: Vec<u32> = Vec.filled<u32>(c.flow.edges.len(), 0)
+    let n: u64 = c.flow.visible_edges(size.w.to_f64(), size.h.to_f64(), 0.0, false, mut list)
+    let ctx: ui.canvas.Ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, size.w, size.h), 0)
+    ctx.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+    let sheet: u64 = 0
+    for k in 0..n {
+        let e: bf.Edge = c.flow.edges[list[k].to_u64()]
+        if (c.flow.edge_z(e) > 0.0) != raised { continue }
+        let .Some(q) = c.flow.ends(e) else { continue }
+        if ctx.len() + 48 > ui.canvas.CTX_STROKES {
+            flush(mut v, name, sheet, size, ctx)
+            ctx.begin()
+            ctx.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+            sheet += 1
+        }
+        let k: Ink = c.inks[list[k].to_u64()]
+        let st: ui.canvas.StrokeStyle = c.stroke_style(e, k)
+        // The dashes shrink away together once a cycle, so a faint line stays underneath.
+        c.stroke(mut ctx, q, e.kind, if k.animated { ui.canvas.StrokeStyle { ink: fade(st.ink, 0.35), ..st } } else { st })
+        if k.animated { c.stroke_moving(mut ctx, q, e.kind, st) }
+    }
+    if ctx.len() > 0 { flush(mut v, name, sheet, size, ctx) }
+}
+
+fn flush<Msg>(mut v: ui.View<Msg>, name: str, sheet: u64, size: ui.Size, ctx: ui.canvas.Ctx) {
+    let g: ui.Group = v.open_stack_at(name, sheet, ui.Box.fixed(size.w, size.h))
+    let at: (u32, u32) = ui.canvas_begin(mut v, "sheet", size)
+    ui.canvas_finish(mut v.decl, at.0, at.1, ctx)
+    v.end(move g)
+}
+
+fn Canvas.stroke_style(c: Canvas, e: bf.Edge, k: Ink) -> ui.canvas.StrokeStyle {
+    let z: f32 = c.flow.view.zoom.to_f32()
+    let on: bool = e.flags & bf.SELECTED != 0
+    let ink: ui.Color = if on { c.look.accent } else { k.ink ?? c.look.edge }
+    ui.canvas.StrokeStyle { width: std.f32.max(k.width * z, 0.5), ink }
+}
+
+/// Strokes one edge. `q` is in flow coordinates.
+fn Canvas.stroke(c: Canvas, mut ctx: ui.canvas.Ctx, q: bf.Ends, kind: u32, st: ui.canvas.StrokeStyle) {
+    let v: bf.View = c.flow.view
+    if kind == bf.KIND_STRAIGHT {
+        ctx.line(pt(screen(v, q.a)), pt(screen(v, q.b)), st)
+        return
+    }
+    if kind == bf.KIND_BEZIER {
+        let m: (bf.Pt, bf.Pt, bf.Label) = bf.bezier(q.a, q.sa, q.b, q.sb, 0.25)
+        ctx.cubic_bezier(pt(screen(v, q.a)), pt(screen(v, m.0)), pt(screen(v, m.1)), pt(screen(v, q.b)), st)
+        return
+    }
+    let line: (Vec<bf.Pt>, bf.Label) = bf.step_points(q.a, q.sa, q.b, q.sb, bf.StepOptions { center_x: .None, center_y: .None, offset: 20.0, step: 0.5 })
+    let count: u64 = line.0.len()
+    let from: bf.Pt = line.0[0]
+    for i in 1..count {
+        let p: bf.Pt = line.0[i]
+        if i + 1 < count && kind == bf.KIND_SMOOTH {
+            if bf.bend(line.0[i - 1], p, line.0[i + 1], 5.0) is .Some(b) {
+                ctx.line(pt(screen(v, from)), pt(screen(v, b.0)), st)
+                ctx.quad_bezier(pt(screen(v, b.0)), pt(screen(v, p)), pt(screen(v, b.1)), st)
+                from = b.1
+                continue
+            }
+        }
+        ctx.line(pt(screen(v, from)), pt(screen(v, p)), st)
+        from = p
+    }
+}
+
+/// Strokes an edge as dashes moving from source to target. `ui` can slide a window along a stroke
+/// but not shift a dash pattern, so the edge is cut into equal pieces with one moving dash each.
+fn Canvas.stroke_moving(c: Canvas, mut ctx: ui.canvas.Ctx, q: bf.Ends, kind: u32, st: ui.canvas.StrokeStyle) {
+    let v: bf.View = c.flow.view
+    let line: Vec<bf.Pt> = []
+    if kind == bf.KIND_BEZIER {
+        let m: (bf.Pt, bf.Pt, bf.Label) = bf.bezier(q.a, q.sa, q.b, q.sb, 0.25)
+        for i in 0..=32u64 {
+            let t: f64 = i.to_f64() / 32.0
+            let u: f64 = 1.0 - t
+            let k0: f64 = u * u * u
+            let k1: f64 = 3.0 * u * u * t
+            let k2: f64 = 3.0 * u * t * t
+            let k3: f64 = t * t * t
+            line.push(screen(v, bf.Pt { x: k0 * q.a.x + k1 * m.0.x + k2 * m.1.x + k3 * q.b.x, y: k0 * q.a.y + k1 * m.0.y + k2 * m.1.y + k3 * q.b.y }))
+        }
+    } else if kind == bf.KIND_STRAIGHT {
+        line.push(screen(v, q.a))
+        line.push(screen(v, q.b))
+    } else {
+        let s: (Vec<bf.Pt>, bf.Label) = bf.step_points(q.a, q.sa, q.b, q.sb, bf.StepOptions { center_x: .None, center_y: .None, offset: 20.0, step: 0.5 })
+        for p in s.0 { line.push(screen(v, p)) }
+    }
+    let total: f64 = 0.0
+    for i in 1..line.len() { total += length(line[i - 1], line[i]) }
+    let pieces: f64 = bf.clamp(std.f64.floor(total / (12.0 * v.zoom)), 1.0, 28.0)
+    let piece: f64 = total / pieces
+    // 20 flow units a second, as in React Flow. A window of half the piece travels 1.5 pieces.
+    let period_ns: u64 = std.f64.max(piece * 1.5 / (20.0 * v.zoom) * 1.0e9, 1.0e8).to_u64()
+    let moving: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle { s0: 0.0, s1: 0.5, drift: ui.canvas.Drift.Slide { period_ns }, ..st }
+    let from: bf.Pt = line[0]
+    let left: f64 = piece
+    for i in 1..line.len() {
+        let a: bf.Pt = line[i - 1]
+        let b: bf.Pt = line[i]
+        let len: f64 = length(a, b)
+        let done: f64 = 0.0
+        while len - done >= left - 1.0e-6 && len > 0.0 {
+            done += left
+            left = piece
+            let to: bf.Pt = bf.Pt { x: a.x + (b.x - a.x) * done / len, y: a.y + (b.y - a.y) * done / len }
+            ctx.line(pt(from), pt(to), moving)
+            from = to
+        }
+        left -= len - done
+    }
+}
+
+fn length(a: bf.Pt, b: bf.Pt) -> f64 { std.f64.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)) }
+
+fn screen(v: bf.View, p: bf.Pt) -> bf.Pt { bf.Pt { x: p.x * v.zoom + v.x, y: p.y * v.zoom + v.y } }
+
+fn opposite(s: bf.Side) -> bf.Side {
+    match s {
+        .Left => bf.Side.Right
+        .Right => bf.Side.Left
+        .Top => bf.Side.Bottom
+        .Bottom => bf.Side.Top
+    }
+}
+
+/// The connection being drawn, from its port to the pointer or to the port it would join.
+fn Canvas.stroke_link<Msg>(c: Canvas, mut v: ui.View<Msg>, size: ui.Size) {
+    let .Some(l) = c.link else { return }
+    let i: u64 = l.node.to_u64()
+    let a: bf.Pt = l.port.anchor(c.flow.x[i], c.flow.y[i])
+    let b: bf.Pt = bf.Pt { x: l.x, y: l.y }
+    let sb: bf.Side = opposite(l.port.side)
+    if l.to is .Some(t) {
+        b = t.1.anchor(c.flow.x[t.0.to_u64()], c.flow.y[t.0.to_u64()])
+        sb = t.1.side
+    }
+    let ink: ui.Color = if l.to is .Some(_) { c.look.accent } else { c.look.edge }
+    let ctx: ui.canvas.Ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, size.w, size.h), 0)
+    c.stroke(mut ctx, bf.Ends { a, sa: l.port.side, b, sb }, bf.KIND_BEZIER, ui.canvas.StrokeStyle { width: 1.5, ink })
+    flush(mut v, "link", 0, size, ctx)
+}

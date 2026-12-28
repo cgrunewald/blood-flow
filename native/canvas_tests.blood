@@ -1,0 +1,204 @@
+namespace bf.view
+
+@derive(Copy) enum AppMsg { Flow { ev: Event }, Clicked { key: u64 } }
+
+struct App { c: Canvas, last: Outcome = Outcome.Nothing, clicked: u64 = NO_NODE }
+
+const SIZE: ui.Size = ui.Size { w: 800.0, h: 600.0 }
+
+/// Two nodes joined by an edge, and one alone with a button in it.
+fn app() -> App {
+    let c: Canvas = Canvas.new(Look.light())
+    c.add_nodes([NodeSpec { key: 10, x: 100.0, y: 100.0 }, NodeSpec { key: 20, x: 400.0, y: 300.0 }], [input(.Top), output(.Bottom)])
+    c.add_node(NodeSpec { key: 30, x: -60.0, y: 400.0, w: 200.0, h: 80.0 }, [])
+    c.add_edge(EdgeSpec { source: 10, target: 20 })
+    App { c }
+}
+
+fn draw(s: App, mut v: ui.View<AppMsg>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        s.c.draw(mut v, "flow", SIZE, |ev: Event| -> AppMsg { .Flow { ev } }) { mut v, move b =>
+            v.label("node")
+            if b.key == 30 { v.button_box("go", "Go", .Fixed { pt: 60.0 }, .Fixed { pt: 30.0 }, ui.StyleId.none(), .Clicked { key: b.key }) }
+        }
+    }
+}
+
+fn on(mut s: App, move m: AppMsg, move cmds: ui.Cmds<AppMsg>) -> ui.Cmds<AppMsg> {
+    match m {
+        .Flow { ev } => {
+            s.last = s.c.on(ev, mut cmds, |ev: Event| -> AppMsg { .Flow { ev } })
+            if s.last is .Connect { edge } { s.c.add_edge(edge) }
+            if s.last is .Delete { let _ = s.c.delete_selected() }
+        }
+        .Clicked { key } => s.clicked = key
+    }
+    cmds
+}
+
+struct Rig { w: ui.Scene<AppMsg>, sh: ui.FakeShell, s: App }
+
+fn rig() -> Rig {
+    let r: Rig = Rig { w: ui.Scene.open<AppMsg>(256, SIZE.w, SIZE.h), sh: ui.FakeShell {}, s: app() }
+    r.show()
+    r
+}
+
+/// Draws again, also after a test changed the canvas directly.
+fn Rig.show(mut r: Rig) {
+    r.w.invalidate()
+    let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, draw)
+}
+
+fn Rig.send(mut r: Rig, ev: ui.Input) {
+    r.w.input_with(mut r.s, ev, draw, on)
+    r.show()
+}
+
+fn Rig.drag(mut r: Rig, x0: f32, y0: f32, x1: f32, y1: f32) {
+    r.send(.Move { x: x0, y: y0 })
+    r.send(.Down { x: x0, y: y0 })
+    r.send(.Move { x: x0 + 2.0, y: y0 })
+    r.send(.Move { x: x1, y: y1 })
+    r.send(.Up { x: x1, y: y1 })
+}
+
+fn Rig.presented(r: Rig, key: u64) -> ui.Rect {
+    let id: ui.Id = ui.key("root").child("flow").child("anchor").child("world").index(key).child("node")
+    r.w.rect_of(id) ?? ui.Rect.zero()
+}
+
+fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.02 }
+
+test "nodes appear where the graph puts them, even off the left edge" {
+    let r: Rig = rig()
+    let a: ui.Rect = r.presented(10)
+    assert near(a.x.to_f64(), 100.0) && near(a.y.to_f64(), 100.0) && near(a.w.to_f64(), 150.0)
+    assert near(r.presented(30).x.to_f64(), -60.0)
+}
+
+test "a drag moves the node and selects it" {
+    let r: Rig = rig()
+    r.drag(150.0, 120.0, 252.0, 170.0)
+    let b: bf.Rect = r.s.c.rect_of(10) ?? bf.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    // The drag is anchored where the pointer crossed the threshold.
+    assert near(b.x, 200.0) && near(b.y, 150.0)
+    assert r.s.c.selected_nodes().len() == 1
+    assert r.s.last is .DragEnded
+    assert near(r.presented(10).x.to_f64(), 200.0)
+}
+
+test "dragging the pane pans and a click clears the selection" {
+    let r: Rig = rig()
+    r.drag(150.0, 120.0, 152.0, 120.0)
+    r.drag(600.0, 100.0, 650.0, 130.0)
+    assert near(r.s.c.flow.view.x, 50.0) && near(r.s.c.flow.view.y, 30.0)
+    assert r.s.c.selected_nodes().len() == 1
+    r.send(.Down { x: 600.0, y: 60.0 })
+    r.send(.Up { x: 600.0, y: 60.0 })
+    assert r.s.last is .PaneClicked
+    assert r.s.c.selected_nodes().len() == 0
+}
+
+test "the wheel zooms around the pointer and nodes scale with it" {
+    let r: Rig = rig()
+    r.send(.Move { x: 100.0, y: 100.0 })
+    r.send(.Wheel { x: 100.0, y: 100.0, dy: -250.0 })
+    let z: f64 = r.s.c.flow.view.zoom
+    assert near(z, std.f64.exp2(0.5))
+    let a: ui.Rect = r.presented(10)
+    assert near(a.x.to_f64(), 100.0) && near(a.y.to_f64(), 100.0)
+    // A press still finds the scaled node.
+    r.send(.Down { x: 300.0, y: 140.0 })
+    r.send(.Up { x: 300.0, y: 140.0 })
+    assert r.s.c.selected_nodes().len() == 1
+}
+
+test "a button inside a node gets its click and the node stays put" {
+    let r: Rig = rig()
+    let id: ui.Id = ui.key("root").child("flow").child("anchor").child("world").index(30).child("node").child("go")
+    let b: ui.Rect = r.w.rect_of(id) ?? ui.Rect.zero()
+    assert b.w > 0.0
+    // The node starts left of the pane, so press the part that shows.
+    r.s.c.move_node(30, 20.0, 400.0)
+    r.show()
+    r.send(.Down { x: 30.0, y: 405.0 })
+    r.send(.Up { x: 30.0, y: 405.0 })
+    assert r.s.clicked == 30
+    assert r.s.c.selected_nodes().len() == 0
+}
+
+test "dragging between ports connects them once" {
+    let r: Rig = rig()
+    let before: u64 = r.s.c.edge_count()
+    // From node 20's output to node 10's input.
+    r.drag(475.0, 340.0, 176.0, 104.0)
+    assert r.s.c.edge_count() == before + 1
+    let e: EdgeSpec = r.s.c.edge(before)
+    assert e.source == 20 && e.target == 10
+    r.drag(475.0, 340.0, 176.0, 104.0)
+    assert r.s.c.edge_count() == before + 1
+}
+
+test "clicking an edge selects it and Delete removes it" {
+    let r: Rig = rig()
+    r.send(.Down { x: 325.0, y: 220.0 })
+    r.send(.Up { x: 325.0, y: 220.0 })
+    assert r.s.last is .EdgeClicked { index: _ }
+    r.send(.Key { key: .Delete })
+    assert r.s.c.edge_count() == 0
+    assert r.s.c.node_count() == 3
+}
+
+test "deleting a node removes its edges and children" {
+    let c: Canvas = Canvas.new(Look.dark())
+    c.add_nodes([NodeSpec { key: 1, x: 0.0, y: 0.0, w: 300.0, h: 200.0, selected: true }, NodeSpec { key: 2, x: 10.0, y: 10.0, parent: 1 }, NodeSpec { key: 3, x: 500.0, y: 0.0 }, NodeSpec { key: 4, x: 500.0, y: 200.0 }], [input(.Left), output(.Right)])
+    c.add_edges([EdgeSpec { source: 2, target: 3 }, EdgeSpec { source: 3, target: 4, animated: true }])
+    let gone: Vec<u64> = c.delete_selected()
+    assert gone.len() == 2
+    assert c.node_count() == 2 && c.edge_count() == 1
+    let e: EdgeSpec = c.edge(0)
+    assert e.source == 3 && e.target == 4 && e.animated
+}
+
+test "a selection box takes what it touches" {
+    let r: Rig = rig()
+    r.s.c.select_on_drag = true
+    r.drag(560.0, 380.0, 200.0, 90.0)
+    assert r.s.c.selected_nodes().len() == 2
+}
+
+test "holding a drag at the edge keeps panning" {
+    let r: Rig = rig()
+    r.send(.Down { x: 150.0, y: 120.0 })
+    r.send(.Move { x: 160.0, y: 120.0 })
+    r.send(.Move { x: 795.0, y: 120.0 })
+    let x: f64 = (r.s.c.rect_of(10) ?? bf.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).x
+    for i in 1..=5 { r.send(.Tick { now_ns: i * 20_000_000 }) }
+    assert r.s.c.flow.view.x < 0.0
+    assert (r.s.c.rect_of(10) ?? bf.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).x > x
+}
+
+test "every edge gets its strokes, over several canvases" {
+    let r: Rig = rig()
+    let specs: Vec<NodeSpec> = []
+    for i in 0..400u64 { specs.push(NodeSpec { key: 100 + i, x: (i % 20).to_f64() * 38.0, y: (i / 20).to_f64() * 28.0, w: 30.0, h: 12.0 }) }
+    r.s.c.add_nodes(specs[..], [input(.Top), output(.Bottom)])
+    let edges: Vec<EdgeSpec> = []
+    for i in 0..380u64 { edges.push(EdgeSpec { source: 100 + i, target: 120 + i }) }
+    r.s.c.add_edges(edges[..])
+    r.show()
+    assert r.w.slab.v.decl.strokes.len() >= 381
+    for rec in r.w.slab.v.decl.canvases { assert rec.dropped == 0 }
+}
+
+test "zoomed far out, nodes are drawn without bodies but still react" {
+    let r: Rig = rig()
+    r.s.c.flow.view.min = 0.1
+    r.s.c.flow.view.zoom = 0.2
+    r.show()
+    assert r.presented(10).w == 0.0
+    r.drag(35.0, 24.0, 57.0, 24.0)
+    let b: bf.Rect = r.s.c.rect_of(10) ?? bf.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert near(b.x, 200.0)
+}

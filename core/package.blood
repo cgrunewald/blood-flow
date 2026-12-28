@@ -4,5 +4,4 @@ Package {
     src: "."
     caps: []
     ffi: Ffi { symbols: ["bf_*"] }
-    toolchain: "0.0.25"
 }

@@ -1,0 +1,105 @@
+namespace bf.demo
+
+@derive(Copy)
+pub enum Msg {
+    Flow { ev: bf.view.Event }
+    Load { count: u64, size: ui.Size }
+    Fit { size: ui.Size }
+    Delete
+    BoxSelect
+    Bump { key: u64 }
+}
+
+pub struct App {
+    canvas: bf.view.Canvas
+    counts: std.Map<u64, u64>
+}
+
+pub fn App.new(size: ui.Size) -> App {
+    let a: App = App { canvas: bf.view.Canvas.new(bf.view.Look.dark()), counts: std.Map.new<u64, u64>() }
+    a.load(0, size)
+    a
+}
+
+/// A small hand-made graph for 0, else a grid of `count` nodes, each joined to the next.
+fn App.load(mut a: App, count: u64, size: ui.Size) {
+    let c: bf.view.Canvas = bf.view.Canvas.new(bf.view.Look.dark())
+    c.grid = 40.0
+    c.flow.view.min = 0.1
+    let ports: [bf.view.Port; 2] = [bf.view.input(.Left), bf.view.output(.Right)]
+    if count == 0 {
+        c.add_nodes([
+            bf.view.NodeSpec { key: 1, x: 40.0, y: 80.0, h: 60.0 },
+            bf.view.NodeSpec { key: 2, x: 300.0, y: 40.0, h: 60.0 },
+            bf.view.NodeSpec { key: 3, x: 300.0, y: 180.0, h: 60.0 },
+            bf.view.NodeSpec { key: 4, x: 540.0, y: 20.0, w: 260.0, h: 240.0 },
+            bf.view.NodeSpec { key: 5, x: 40.0, y: 50.0, h: 60.0, parent: 4, limit: .Parent },
+            bf.view.NodeSpec { key: 6, x: 80.0, y: 150.0, h: 60.0, parent: 4, limit: .Parent },
+        ], ports[..])
+        c.add_edges([
+            bf.view.EdgeSpec { source: 1, target: 2 },
+            bf.view.EdgeSpec { source: 1, target: 3, kind: .Smooth },
+            bf.view.EdgeSpec { source: 2, target: 5, animated: true },
+            bf.view.EdgeSpec { source: 3, target: 6, kind: .Step },
+        ])
+    } else {
+        let side: u64 = std.f64.ceil(std.f64.sqrt(count.to_f64())).to_u64()
+        let nodes: Vec<bf.view.NodeSpec> = []
+        let edges: Vec<bf.view.EdgeSpec> = []
+        for i in 0..count {
+            nodes.push(bf.view.NodeSpec { key: i + 1, x: (i % side).to_f64() * 220.0, y: (i / side).to_f64() * 100.0, h: 60.0 })
+            if i > 0 { edges.push(bf.view.EdgeSpec { source: i, target: i + 1 }) }
+        }
+        c.add_nodes(nodes[..], ports[..])
+        c.add_edges(edges[..])
+    }
+    a.canvas = move c
+    if count == 0 { a.canvas.fit(size, 60.0) }
+}
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let size: ui.Size = ui.Size { w: v.width(), h: v.height() }
+    v.key(.Char { ch: 'x' }, ui.Mods {}, .Delete)
+    v.key(.Char { ch: 'f' }, ui.Mods {}, .Fit { size })
+    let title: ui.StyleId = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xededf0, 1.0)) })
+    let chip: ui.StyleId = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x333338, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x47474f, 1.0))
+        color: .Some(ui.Color.from_rgb(0xe6e6ea, 1.0)), radius: 5.0
+    })
+    let pad: ui.StyleId = v.style(ui.Style { pad: ui.Insets.all(8.0) })
+    v.stack("root", ui.Box.fill()) { mut v =>
+        a.canvas.draw(mut v, "flow", size, |ev: bf.view.Event| -> Msg { .Flow { ev } }) { mut v, move b =>
+            v.col("body", ui.Box { style: pad, h: .Fill, gap: 4.0 }) { mut v =>
+                v.text_box("title", "Node ${b.key}", .Fill, .Fixed { pt: 18.0 }, title)
+                let n: u64 = a.counts.get_cloned(b.key) ?? 0
+                v.button_box("bump", "${b.key}: ${n} clicks", .Fixed { pt: 100.0 }, .Fixed { pt: 20.0 }, chip, .Bump { key: b.key })
+            }
+        }
+        v.row("bar", ui.Box { style: pad, gap: 6.0, w: .Hug }) { mut v =>
+            v.button_styled("small", "Small", chip, .Load { count: 0, size })
+            v.button_styled("k1", "1,000 nodes", chip, .Load { count: 1000, size })
+            v.button_styled("k10", "10,000 nodes", chip, .Load { count: 10000, size })
+            v.button_styled("fit", "Fit (F)", chip, .Fit { size })
+            v.button_styled("del", "Delete (X)", chip, .Delete)
+            v.button_styled("box", if a.canvas.select_on_drag { "Dragging selects" } else { "Dragging pans" }, chip, .BoxSelect)
+        }
+    }
+}
+
+pub fn on(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match m {
+        .Flow { ev } => {
+            match a.canvas.on(ev, mut cmds, |ev: bf.view.Event| -> Msg { .Flow { ev } }) {
+                .Connect { edge } => a.canvas.add_edge(edge)
+                .Delete => { let _ = a.canvas.delete_selected() }
+                _ => ()
+            }
+        }
+        .Load { count, size } => a.load(count, size)
+        .Fit { size } => a.canvas.fit(size, 60.0)
+        .Delete => { let _ = a.canvas.delete_selected() }
+        .BoxSelect => a.canvas.select_on_drag = !a.canvas.select_on_drag
+        .Bump { key } => { let _ = a.counts.put(key, (a.counts.get_cloned(key) ?? 0) + 1) }
+    }
+    cmds
+}

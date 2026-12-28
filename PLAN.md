@@ -309,3 +309,21 @@ Known weak spots:
 
 - At zoom 0.2, zooming and dragging still drop frames (p95 33 ms, against 50 and 33 ms) because about 2,000 DOM nodes are on screen. GPU boxes for tiny nodes should fix this.
 - Raised edges are SVG. Selecting thousands of nodes while zoomed far out puts every visible edge in SVG.
+
+### Blood's own UI framework: working
+
+`native/` is a widget for `ui`, and `examples/native` is an all-Blood app hosted by `ui.web`. It pans, zooms, drags (selections, children, extents, parent growth, auto-pan), box-selects, connects, deletes and nudges. Edges are bezier, straight, step or smooth, and can be animated.
+
+- **One input handler.** The pane takes all events and asks `bf` what was hit, so nodes need no handlers of their own. Controls inside a node still get their clicks first.
+- **The canvas owns the graph.** Unlike under React it applies drags and selection itself and returns an `Outcome`; the app applies connections and deletions.
+- **Node sizes are given, not measured,** because `ui` lays out after `draw`.
+- **Below zoom 0.3** (`detail_zoom`) nodes are plain rectangles.
+- **Checked** by 12 headless tests in Blood and `conformance/native.mjs`, which uses a real mouse in Chromium. It has not been run in a native window.
+- **Speed at 10,000 nodes** (hardware WebGPU, one run): panning and dragging never took longer than 17 ms between frames, which is the display's 60 Hz. Zooming in and out across zoom 0.3 dropped frames (longest 67 ms). Most of that time is `ui.web` copying WebGPU layers through a 2D canvas. The test needs Chromium's slow software 2D canvas on this machine, so these are upper bounds and not comparable with the React numbers above.
+
+Limits of the `ui.web` host in Blood 0.0.25, not of the widget:
+
+- It reports no modifier keys with the pointer, so Shift-drag and Ctrl-click only work in native windows. `select_on_drag` is the alternative.
+- It forwards Escape and printable keys, but not Delete, Backspace or arrows. The example binds X to delete.
+- It ignores the wheel while Ctrl or Cmd is held, so trackpad pinch doesn't zoom.
+- It follows one pointer, so there is no two-finger zoom on touch screens.

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>blood-flow in Blood's own UI</title>
+<style>
+  * { box-sizing: border-box }
+  html, body { height: 100%; margin: 0; background: #141414; color: #eee; font: 14px system-ui, sans-serif; overflow: hidden }
+  #surface { position: fixed; inset: 0; user-select: none; touch-action: none; outline: none }
+  canvas, #access, #access-overlay, :is(#access, #access-overlay) button { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+  /* Blood draws the focus ring. */
+  :is(#access, #access-overlay) button { background: none; border: 0; padding: 0; color: transparent; outline: none }
+  #error { position: fixed; bottom: 8px; left: 8px; margin: 0; color: #ffb6b5 }
+</style>
+<div id="surface" data-capture-scroll="true" role="group" aria-label="Flow diagram">
+  <canvas id="back" aria-hidden="true"></canvas>
+  <canvas id="labels" aria-hidden="true"></canvas>
+  <div id="access"></div>
+</div>
+<p id="error" role="alert" hidden></p>
+<script type="module" src="host/host.js"></script>
+</html>

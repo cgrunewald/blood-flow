@@ -1,0 +1,261 @@
+/// Gestures: what the pointer hit, and what a press, drag, wheel turn or key does.
+namespace bf.view
+
+/// Turns a `ui` event on the pane into an `Event`, or `.None` if the canvas has no use for it.
+pub fn Event.of(e: ui.InputEvent) -> Option<Event> {
+    let x: f64 = e.x.to_f64()
+    let y: f64 = e.y.to_f64()
+    let w: f64 = e.rect.w.to_f64()
+    let h: f64 = e.rect.h.to_f64()
+    match e.kind {
+        .Down { button, clicks: _ } => if button is .Left { .Some(Event.Down { x, y, w, h, multi: e.mods.cmd || e.mods.ctrl, box: e.mods.shift }) } else { .None }
+        .Move => .Some(Event.Move { x, y })
+        .Up { button } => if button is .Left { .Some(Event.Up { x, y }) } else { .None }
+        .Cancel => .Some(Event.Cancel)
+        .Wheel { dx, dy, precise: _ } => .Some(Event.Wheel { x, y, w, h, dx: dx.to_f64(), dy: dy.to_f64() })
+        .Key { key, repeat: _ } => match key {
+            .Delete | .Backspace | .Escape | .Left | .Right | .Up | .Down => .Some(Event.Key { key, fast: e.mods.shift })
+            _ => .None
+        }
+        _ => .None
+    }
+}
+
+/// The topmost selectable or draggable node at flow point `p`.
+fn Canvas.node_at(c: Canvas, p: bf.Pt) -> u32 {
+    let best: u32 = bf.NONE
+    for i in 0..c.keys.len() {
+        let n: bf.Node = c.flow.nodes[i]
+        if n.has(bf.HIDDEN) || n.flags & (bf.SELECTABLE | bf.DRAGGABLE) == 0 { continue }
+        let r: bf.Rect = c.flow.rect(i)
+        if p.x < r.x || p.y < r.y || p.x > r.x + r.w || p.y > r.y + r.h { continue }
+        if best == bf.NONE || c.flow.z[i] >= c.flow.z[best.to_u64()] { best = i.to_u32() }
+    }
+    best
+}
+
+fn Canvas.at(c: Canvas, x: f64, y: f64) -> bf.Pt { c.flow.view.to_flow(x, y) }
+
+/// Handles one event. `wrap` turns a canvas event into the app's message, as in `draw`.
+pub fn Canvas.on<Msg>(mut c: Canvas, ev: Event, mut cmds: ui.Cmds<Msg>, wrap: |Event| -> Msg) -> Outcome {
+    match ev {
+        .Down { x, y, w, h, multi, box } => {
+            c.w = w
+            c.h = h
+            c.px = x
+            c.py = y
+            c.pointing = true
+            c.press(x, y, multi, box)
+        }
+        .Move { x, y } => {
+            c.px = x
+            c.py = y
+            let out: Outcome = c.moved(x, y)
+            if c.wants_tick() && !c.ticking {
+                c.ticking = true
+                cmds.after(std.time.millis(16), wrap(Event.Tick))
+            }
+            out
+        }
+        .Tick => {
+            c.ticking = false
+            if !c.wants_tick() { return .Nothing }
+            let out: Outcome = c.auto_pan()
+            c.ticking = true
+            cmds.after(std.time.millis(16), wrap(Event.Tick))
+            out
+        }
+        .Up { x, y } => c.release(x, y)
+        .Cancel => {
+            c.gesture = Gesture.Idle
+            c.link = .None
+            c.flow.drag.items.clear()
+            .Nothing
+        }
+        .Wheel { x, y, w, h, dx, dy } => {
+            // As in the DOM, positive values scroll right and down.
+            if c.pan_on_scroll {
+                if !c.flow.view.pan(0.0 - dx * 0.5, 0.0 - dy * 0.5, w, h) { return .Nothing }
+            } else {
+                c.flow.view.zoom_to(x, y, c.flow.view.zoom * std.f64.exp2(0.0 - dy * 0.002), w, h)
+            }
+            .ViewChanged
+        }
+        .Key { key, fast } => {
+            c.pointing = false
+            c.key(key, fast)
+        }
+    }
+}
+
+fn Canvas.press(mut c: Canvas, x: f64, y: f64, multi: bool, box: bool) -> Outcome {
+    let p: bf.Pt = c.at(x, y)
+    if box || (c.select_on_drag && c.node_at(p) == bf.NONE) {
+        c.gesture = Gesture.Box { x, y }
+        return .Nothing
+    }
+    if c.connectable && c.flow.view.zoom >= c.detail_zoom {
+        // Shrinks with the zoom like the dots, so that small nodes can still be grabbed.
+        if c.flow.closest_handle(p, PORT_SIZE * 0.75, bf.NONE, true, 0) is .Some(hit) {
+            c.gesture = Gesture.Link
+            c.link = .Some(Link { node: hit.0, port: c.flow.pool[hit.1], x: p.x, y: p.y, to: .None })
+            return .Nothing
+        }
+    }
+    let slot: u32 = c.node_at(p)
+    if slot != bf.NONE {
+        let was: bool = c.flow.nodes[slot.to_u64()].has(bf.SELECTED)
+        c.gesture = Gesture.Press { slot, x, y, multi, was }
+        c.flow.changes.clear()
+        if !was && c.flow.nodes[slot.to_u64()].has(bf.SELECTABLE) { c.flow.click_node(slot.to_u64(), multi, false) }
+        return if c.apply() { Outcome.SelectionChanged } else { Outcome.Nothing }
+    }
+    c.flow.view.hold(x, y)
+    c.gesture = Gesture.Pan { x, y, moved: false, edge: c.flow.edge_at(p, 10.0) }
+    .Nothing
+}
+
+fn far(x: f64, y: f64, x0: f64, y0: f64) -> bool { (x - x0) * (x - x0) + (y - y0) * (y - y0) > 1.0 }
+
+fn Canvas.moved(mut c: Canvas, x: f64, y: f64) -> Outcome {
+    let p: bf.Pt = c.at(x, y)
+    match c.gesture {
+        .Idle => .Nothing
+        .Pan { x: x0, y: y0, moved, edge } => {
+            if !moved && !far(x, y, x0, y0) { return .Nothing }
+            c.gesture = Gesture.Pan { x: x0, y: y0, moved: true, edge }
+            c.flow.view.drag_to(x, y, c.w, c.h)
+            .ViewChanged
+        }
+        .Press { slot, x: x0, y: y0, multi: _, was: _ } => {
+            if !far(x, y, x0, y0) { return .Nothing }
+            // The drag starts where the pointer crosses the threshold, as in React Flow.
+            if c.flow.nodes[slot.to_u64()].has(bf.DRAGGABLE) && c.flow.drag_begin(slot, false, p.x, p.y) > 0 {
+                c.gesture = Gesture.Drag
+            } else {
+                c.flow.view.hold(x, y)
+                c.gesture = Gesture.Pan { x, y, moved: true, edge: bf.NONE }
+            }
+            .Nothing
+        }
+        .Drag => c.drag_to(p)
+        .Box { x: x0, y: y0 } => {
+            let r: bf.Rect = bf.Rect { x: std.f64.min(x, x0), y: std.f64.min(y, y0), w: std.f64.abs(x - x0), h: std.f64.abs(y - y0) }
+            let _ = c.flow.select_box(r, true)
+            if c.apply() { .SelectionChanged } else { .Nothing }
+        }
+        .Link => {
+            c.aim(p)
+            .Nothing
+        }
+    }
+}
+
+fn Canvas.drag_to(mut c: Canvas, p: bf.Pt) -> Outcome {
+    if !c.flow.drag_move(p.x, p.y) { return .Nothing }
+    c.flow.drag_changes()
+    if c.apply() { .Dragged } else { .Nothing }
+}
+
+/// Points the open connection at `p`, or at the nearest port that can take it.
+fn Canvas.aim(mut c: Canvas, p: bf.Pt) {
+    let .Some(l) = c.link else { return }
+    let to: Option<(u32, bf.Handle)> = .None
+    if c.flow.closest_handle(p, 20.0, l.node, l.port.source, l.port.id) is .Some(hit) {
+        let h: bf.Handle = c.flow.pool[hit.1]
+        if h.source != l.port.source || c.flow.loose { to = .Some((hit.0, h)) }
+    }
+    c.link = .Some(Link { x: p.x, y: p.y, to, ..l })
+}
+
+fn Canvas.release(mut c: Canvas, x: f64, y: f64) -> Outcome {
+    let g: Gesture = c.gesture
+    c.gesture = Gesture.Idle
+    match g {
+        .Idle => .Nothing
+        .Pan { x: _, y: _, moved, edge } => {
+            if moved { return .Nothing }
+            if edge != bf.NONE {
+                c.flow.click_edge(edge.to_u64(), false)
+                let _ = c.apply()
+                return .EdgeClicked { index: edge.to_u64() }
+            }
+            c.flow.select_none()
+            let _ = c.apply()
+            .PaneClicked
+        }
+        .Press { slot, x: _, y: _, multi, was } => {
+            let i: u64 = slot.to_u64()
+            // The press selected it already, so this only deselects: a second click with Ctrl or Cmd.
+            if was && c.flow.nodes[i].has(bf.SELECTABLE) {
+                c.flow.click_node(i, multi, false)
+                let _ = c.apply()
+            }
+            .NodeClicked { key: c.keys[i] }
+        }
+        .Drag => {
+            c.flow.drag.items.clear()
+            .DragEnded
+        }
+        .Box { x: _, y: _ } => .SelectionChanged
+        .Link => {
+            c.aim(c.at(x, y))
+            let .Some(l) = c.link else { return .Nothing }
+            c.link = .None
+            let .Some(to) = l.to else { return .Nothing }
+            let a: u64 = c.keys[l.node.to_u64()]
+            let b: u64 = c.keys[to.0.to_u64()]
+            .Connect { edge: if l.port.source {
+                EdgeSpec { source: a, target: b, source_port: l.port.id, target_port: to.1.id }
+            } else {
+                EdgeSpec { source: b, target: a, source_port: to.1.id, target_port: l.port.id }
+            } }
+        }
+    }
+}
+
+/// Whether a drag or connection rests near an edge of the pane, where the view keeps panning.
+fn Canvas.wants_tick(c: Canvas) -> bool {
+    if !(c.gesture is .Drag || c.gesture is .Link) { return false }
+    let m: bf.Pt = bf.auto_pan(c.px, c.py, c.w, c.h, 15.0)
+    m.x != 0.0 || m.y != 0.0
+}
+
+fn Canvas.auto_pan(mut c: Canvas) -> Outcome {
+    if c.gesture is .Link {
+        let m: bf.Pt = bf.auto_pan(c.px, c.py, c.w, c.h, 15.0)
+        if !c.flow.view.pan(m.x, m.y, c.w, c.h) { return .Nothing }
+        c.aim(c.at(c.px, c.py))
+        return .ViewChanged
+    }
+    let did: u32 = c.flow.drag_auto_pan(c.px, c.py, c.w, c.h, 15.0)
+    if did & 2 == 0 { return if did == 0 { Outcome.Nothing } else { Outcome.ViewChanged } }
+    c.flow.drag_changes()
+    let _ = c.apply()
+    .Dragged
+}
+
+fn Canvas.key(mut c: Canvas, key: ui.KeyIn, fast: bool) -> Outcome {
+    match key {
+        .Delete | .Backspace => return .Delete
+        .Escape => {
+            let had: bool = c.link is .Some(_)
+            c.gesture = Gesture.Idle
+            c.link = .None
+            if had { return .Nothing }
+            c.flow.select_none()
+            return if c.apply() { Outcome.SelectionChanged } else { Outcome.Nothing }
+        }
+        .Left => c.nudge(-1.0, 0.0, fast)
+        .Right => c.nudge(1.0, 0.0, fast)
+        .Up => c.nudge(0.0, -1.0, fast)
+        .Down => c.nudge(0.0, 1.0, fast)
+        _ => .Nothing
+    }
+}
+
+/// Moves the selection one step, or four with `fast`.
+pub fn Canvas.nudge(mut c: Canvas, dx: f64, dy: f64, fast: bool) -> Outcome {
+    c.flow.nudge(dx, dy, if fast { 4.0 } else { 1.0 })
+    if c.apply() { .Dragged } else { .Nothing }
+}

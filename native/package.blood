@@ -1,0 +1,10 @@
+/// `bf.view`: blood-flow as a widget for `ui`, Blood's own UI framework. Runs wherever `ui` does:
+/// in the browser through `ui.web`, and in native windows.
+Package {
+    name: "bf.view"
+    caps: []
+    deps: [
+        Dep { name: "bf", source: .Path { path: "../core" }, allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+    ]
+}

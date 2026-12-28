@@ -1,0 +1,356 @@
+/// A flow canvas for `ui`. The app keeps a `Canvas` in its state, calls `draw` inside its own
+/// `draw`, and passes the events back to `on`. All geometry, hit testing, dragging and selection
+/// come from `bf`, the same core that runs under React.
+namespace bf.view
+
+/// Marks a missing node key.
+pub const NO_NODE: u64 = 0xffff_ffff_ffff_ffff
+
+/// A connection point on a node's border. `at` runs from 0 to 1 along that side.
+@derive(Copy, Eq)
+pub struct Port { pub source: bool, pub side: bf.Side, pub id: u32 = 0, pub at: f64 = 0.5 }
+
+pub fn input(side: bf.Side) -> Port { Port { source: false, side } }
+pub fn output(side: bf.Side) -> Port { Port { source: true, side } }
+
+/// What the app says about a node. `x`, `y` are relative to the parent.
+@derive(Copy)
+pub struct NodeSpec {
+    pub key: u64
+    pub x: f64
+    pub y: f64
+    pub w: f64 = 150.0
+    pub h: f64 = 40.0
+    pub parent: u64 = NO_NODE
+    pub z: f64 = 0.0
+    pub draggable: bool = true
+    pub selectable: bool = true
+    pub selected: bool = false
+    pub limit: bf.Limit = bf.Limit.Free
+    pub extent: bf.Extent = bf.EVERYWHERE
+    pub expand_parent: bool = false
+    /// Draw the default card behind the body.
+    pub card: bool = true
+}
+
+@derive(Copy, Eq)
+pub enum EdgeKind { Bezier, Straight, Step, Smooth }
+
+/// An edge. Its two ends identify it, so the same pair of ports is connected at most once.
+@derive(Copy)
+pub struct EdgeSpec {
+    pub source: u64
+    pub target: u64
+    pub source_port: u32 = 0
+    pub target_port: u32 = 0
+    pub kind: EdgeKind = EdgeKind.Bezier
+    pub ink: Option<ui.Color> = .None
+    pub width: f32 = 1.0
+    pub animated: bool = false
+}
+
+/// How an edge looks; kept beside `bf.Flow.edges`.
+@derive(Copy)
+struct Ink { ink: Option<ui.Color>, width: f32, animated: bool }
+
+@derive(Copy)
+pub struct Look {
+    pub pane: ui.Color
+    pub grid: ui.Color
+    pub card: ui.Color
+    pub border: ui.Color
+    pub accent: ui.Color
+    pub edge: ui.Color
+    pub port: ui.Color
+}
+
+fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn Look.light() -> Look {
+    Look { pane: hex(0xfafafa), grid: hex(0xe8e8ea), card: hex(0xffffff), border: hex(0x1a192b), accent: hex(0x0059dc), edge: hex(0xb1b1b7), port: hex(0x1a192b) }
+}
+
+pub fn Look.dark() -> Look {
+    Look { pane: hex(0x141416), grid: hex(0x202024), card: hex(0x1f1f23), border: hex(0x45454d), accent: hex(0x7aa7ff), edge: hex(0x6e6e78), port: hex(0xc4c4cc) }
+}
+
+/// One pointer, wheel or key event on the pane, in pane coordinates.
+@derive(Copy)
+pub enum Event {
+    Down { x: f64, y: f64, w: f64, h: f64, multi: bool, box: bool }
+    Move { x: f64, y: f64 }
+    Up { x: f64, y: f64 }
+    Cancel
+    Wheel { x: f64, y: f64, w: f64, h: f64, dx: f64, dy: f64 }
+    Key { key: ui.KeyIn, fast: bool }
+    /// Sent by the canvas to itself while a drag waits near an edge of the pane.
+    Tick
+}
+
+/// What an event did, for apps that want to react. The canvas has already applied it, except for
+/// `Connect` and `Delete`, which the app applies with `add_edge` and `delete_selected`.
+@derive(Copy)
+pub enum Outcome {
+    Nothing
+    ViewChanged
+    SelectionChanged
+    Dragged
+    DragEnded
+    NodeClicked { key: u64 }
+    EdgeClicked { index: u64 }
+    PaneClicked
+    Connect { edge: EdgeSpec }
+    Delete
+}
+
+/// What a node's body is told about its node.
+@derive(Copy)
+pub struct Body { pub key: u64, pub w: f32, pub h: f32, pub selected: bool, pub dragging: bool, pub zoom: f32 }
+
+@derive(Copy)
+struct Link { node: u32, port: bf.Handle, x: f64, y: f64, to: Option<(u32, bf.Handle)> }
+
+@derive(Copy)
+enum Gesture {
+    Idle
+    Pan { x: f64, y: f64, moved: bool, edge: u32 }
+    Press { slot: u32, x: f64, y: f64, multi: bool, was: bool }
+    Drag
+    Box { x: f64, y: f64 }
+    Link
+}
+
+pub struct Canvas {
+    pub flow: bf.Flow
+    pub look: Look
+    /// Draw a box instead of panning when the pane is dragged. Shift does the same where the host
+    /// reports it; the browser host doesn't.
+    pub select_on_drag: bool = false
+    /// Scroll with the wheel instead of zooming.
+    pub pan_on_scroll: bool = false
+    pub connectable: bool = true
+    /// Below this zoom, nodes are plain rectangles without their body, whose text would be unreadable.
+    pub detail_zoom: f64 = 0.3
+    /// Distance between grid lines in flow units, or 0 for none.
+    pub grid: f64 = 0.0
+    keys: Vec<u64>
+    slots: std.Map<u64, u32>
+    ports: Vec<Vec<Port>>
+    cards: Vec<bool>
+    inks: Vec<Ink>
+    gesture: Gesture = Gesture.Idle
+    link: Option<Link> = .None
+    // Last pointer position and pane size.
+    px: f64 = 0.0
+    py: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+    ticking: bool = false
+    // The pointer was used last, so the pane shows no focus ring.
+    pointing: bool = false
+}
+
+pub fn Canvas.new(look: Look) -> Canvas {
+    Canvas { flow: bf.Flow.new(), look, keys: [], slots: std.Map.new<u64, u32>(), ports: [], cards: [], inks: [] }
+}
+
+// ── The graph ────────────────────────────────────────────────────────────────────────────────
+
+pub fn Canvas.slot(c: Canvas, key: u64) -> Option<u64> {
+    if c.slots.get_cloned(key) is .Some(s) { .Some(s.to_u64()) } else { .None }
+}
+
+pub fn Canvas.key_of(c: Canvas, slot: u64) -> u64 { c.keys[slot] }
+pub fn Canvas.node_count(c: Canvas) -> u64 { c.keys.len() }
+pub fn Canvas.edge_count(c: Canvas) -> u64 { c.flow.edges.len() }
+
+/// A node's rectangle in flow coordinates.
+pub fn Canvas.rect_of(c: Canvas, key: u64) -> Option<bf.Rect> {
+    if c.slot(key) is .Some(s) { .Some(c.flow.rect(s)) } else { .None }
+}
+
+/// Adds nodes. A parent must already exist or be earlier in the list; repeated keys are skipped.
+/// Give all nodes at once when there are many, because each call lays out the whole graph.
+pub fn Canvas.add_nodes(mut c: Canvas, specs: [NodeSpec], ports: [Port]) {
+    for s in specs {
+        if s.key == NO_NODE || c.slots.contains(s.key) { continue }
+        let slot: u64 = c.keys.len()
+        let parent: u32 = if c.slot(s.parent) is .Some(p) { p.to_u32() } else { bf.NONE }
+        let flags: u32 = (if s.selected { bf.SELECTED } else { 0 }) | (if s.draggable { bf.DRAGGABLE } else { 0 })
+            | (if s.selectable { bf.SELECTABLE } else { 0 }) | (if s.expand_parent { bf.EXPAND_PARENT } else { 0 })
+        c.flow.push_node(bf.Node { px: s.x, py: s.y, ox: 0.0, oy: 0.0, z_index: s.z, parent, flags, limit: s.limit, extent: s.extent }, s.w, s.h)
+        c.keys.push(s.key)
+        c.cards.push(s.card)
+        c.slots.insert(s.key, slot.to_u32())
+        let own: Vec<Port> = []
+        for p in ports { own.push(p) }
+        c.ports.push(move own)
+        c.place_ports(slot)
+    }
+    c.flow.place_all()
+    c.flow.index_edges()
+}
+
+pub fn Canvas.add_node(mut c: Canvas, spec: NodeSpec, ports: [Port]) { c.add_nodes([spec], ports) }
+
+const PORT_SIZE: f64 = 8.0
+
+/// Puts a node's ports on its border. Runs again whenever its size changes.
+fn Canvas.place_ports(mut c: Canvas, slot: u64) {
+    let w: f64 = c.flow.w[slot]
+    let h: f64 = c.flow.h[slot]
+    let half: f64 = PORT_SIZE / 2.0
+    let list: Vec<bf.Handle> = []
+    for p in c.ports[slot] {
+        let mid: bf.Pt = match p.side {
+            .Left => bf.Pt { x: 0.0, y: h * p.at }
+            .Right => bf.Pt { x: w, y: h * p.at }
+            .Top => bf.Pt { x: w * p.at, y: 0.0 }
+            .Bottom => bf.Pt { x: w * p.at, y: h }
+        }
+        list.push(bf.Handle { source: p.source, id: p.id, side: p.side, x: mid.x - half, y: mid.y - half, w: PORT_SIZE, h: PORT_SIZE })
+    }
+    c.flow.set_handles(slot, list)
+}
+
+/// Adds edges, skipping unknown nodes and pairs that are already connected.
+pub fn Canvas.add_edges(mut c: Canvas, specs: [EdgeSpec]) {
+    let seen: std.Map<(u64, u64), bool> = std.Map.new<(u64, u64), bool>()
+    for e in c.flow.edges { seen.insert(edge_name(e.s, e.sh, e.t, e.th), true) }
+    for s in specs {
+        let .Some(a) = c.slot(s.source) else { continue }
+        let .Some(b) = c.slot(s.target) else { continue }
+        let name: (u64, u64) = edge_name(a.to_u32(), s.source_port, b.to_u32(), s.target_port)
+        if seen.contains(name) { continue }
+        seen.insert(name, true)
+        let kind: u32 = match s.kind {
+            .Bezier => bf.KIND_BEZIER
+            .Straight => bf.KIND_STRAIGHT
+            .Step => bf.KIND_STEP
+            .Smooth => bf.KIND_SMOOTH
+        }
+        c.flow.edges.push(bf.Edge { s: a.to_u32(), t: b.to_u32(), sh: s.source_port, th: s.target_port, kind, flags: bf.SELECTABLE, color: 0, width: 0, z_index: 0.0 })
+        c.inks.push(Ink { ink: s.ink, width: s.width, animated: s.animated })
+    }
+    c.flow.index_edges()
+}
+
+pub fn Canvas.add_edge(mut c: Canvas, spec: EdgeSpec) { c.add_edges([spec]) }
+
+fn edge_name(s: u32, sh: u32, t: u32, th: u32) -> (u64, u64) { ((s.to_u64() << 32) | sh.to_u64(), (t.to_u64() << 32) | th.to_u64()) }
+
+pub fn Canvas.edge(c: Canvas, index: u64) -> EdgeSpec {
+    let e: bf.Edge = c.flow.edges[index]
+    let k: Ink = c.inks[index]
+    let kind: EdgeKind = if e.kind == bf.KIND_BEZIER { EdgeKind.Bezier } else if e.kind == bf.KIND_STRAIGHT { EdgeKind.Straight } else if e.kind == bf.KIND_STEP { EdgeKind.Step } else { EdgeKind.Smooth }
+    EdgeSpec { source: c.keys[e.s.to_u64()], target: c.keys[e.t.to_u64()], source_port: e.sh, target_port: e.th, kind, ink: k.ink, width: k.width, animated: k.animated }
+}
+
+pub fn Canvas.selected_nodes(c: Canvas) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..c.keys.len() { if c.flow.nodes[i].has(bf.SELECTED) { out.push(c.keys[i]) } }
+    out
+}
+
+/// Moves a node, relative to its parent.
+pub fn Canvas.move_node(mut c: Canvas, key: u64, x: f64, y: f64) {
+    let .Some(i) = c.slot(key) else { return }
+    c.flow.nodes[i].px = x
+    c.flow.nodes[i].py = y
+    c.flow.place_tree(i)
+}
+
+pub fn Canvas.resize_node(mut c: Canvas, key: u64, w: f64, h: f64) {
+    let .Some(i) = c.slot(key) else { return }
+    c.flow.set_size(i, w, h)
+    c.place_ports(i)
+}
+
+/// Removes the selected nodes with everything inside them, their edges, and the selected edges.
+/// Returns the keys of the removed nodes.
+pub fn Canvas.delete_selected(mut c: Canvas) -> Vec<u64> {
+    let n: u64 = c.keys.len()
+    let gone: Vec<bool> = Vec.filled<bool>(n, false)
+    let removed: Vec<u64> = []
+    for i in 0..n {
+        let at: u32 = i.to_u32()
+        while at != bf.NONE && !gone[i] {
+            if c.flow.nodes[at.to_u64()].has(bf.SELECTED) { gone[i] = true }
+            at = c.flow.nodes[at.to_u64()].parent
+        }
+        if gone[i] { removed.push(c.keys[i]) }
+    }
+    let edges: Vec<EdgeSpec> = []
+    for k in 0..c.flow.edges.len() {
+        let e: bf.Edge = c.flow.edges[k]
+        if e.flags & bf.SELECTED == 0 && !gone[e.s.to_u64()] && !gone[e.t.to_u64()] { edges.push(c.edge(k)) }
+    }
+    let nodes: Vec<(bf.Node, f64, f64)> = []
+    let keys: Vec<u64> = []
+    let cards: Vec<bool> = []
+    let ports: Vec<Vec<Port>> = []
+    let moved: Vec<u32> = Vec.filled<u32>(n, bf.NONE)
+    for i in 0..n {
+        if gone[i] { continue }
+        moved[i] = keys.len().to_u32()
+        nodes.push((c.flow.nodes[i], c.flow.w[i], c.flow.h[i]))
+        keys.push(c.keys[i])
+        cards.push(c.cards[i])
+        ports.push(c.ports[i].clone())
+    }
+    c.flow.clear_nodes()
+    c.flow.pool.clear()
+    c.flow.edges.clear()
+    c.inks.clear()
+    c.slots = std.Map.new<u64, u32>()
+    c.keys = move keys
+    c.cards = move cards
+    c.ports = move ports
+    for i in 0..nodes.len() {
+        let m: bf.Node = nodes[i].0
+        let parent: u32 = if m.parent == bf.NONE { bf.NONE } else { moved[m.parent.to_u64()] }
+        c.flow.push_node(bf.Node { parent, child: bf.NONE, next: bf.NONE, ..m }, nodes[i].1, nodes[i].2)
+        c.slots.insert(c.keys[i], i.to_u32())
+        c.place_ports(i)
+    }
+    c.flow.place_all()
+    c.add_edges(edges[..])
+    c.gesture = Gesture.Idle
+    c.link = .None
+    removed
+}
+
+/// Fits the whole graph in a pane of this size, leaving `padding` points free on every side.
+pub fn Canvas.fit(mut c: Canvas, size: ui.Size, padding: f64) {
+    let b: bf.Extent = bf.NOWHERE
+    for i in 0..c.keys.len() { if !c.flow.nodes[i].has(bf.HIDDEN) { b = b.cover(c.flow.rect(i)) } }
+    if c.keys.len() == 0 { return }
+    let v: (f64, f64, f64) = bf.fit(b.to_rect(), size.w.to_f64(), size.h.to_f64(), c.flow.view.min, c.flow.view.max, bf.Insets { top: padding, right: padding, bottom: padding, left: padding })
+    c.flow.view.x = v.0
+    c.flow.view.y = v.1
+    c.flow.view.zoom = v.2
+}
+
+/// Applies the changes that the core listed. Returns whether there were any.
+fn Canvas.apply(mut c: Canvas) -> bool {
+    let list: Vec<bf.Change> = c.flow.changes.clone()
+    for ch in list {
+        let i: u64 = ch.slot.to_u64()
+        if ch.kind == bf.CHANGE_POSITION {
+            c.flow.nodes[i].px = ch.a
+            c.flow.nodes[i].py = ch.b
+            c.flow.place_tree(i)
+        } else if ch.kind == bf.CHANGE_SIZE {
+            c.flow.set_size(i, ch.a, ch.b)
+            c.place_ports(i)
+        } else if ch.kind == bf.CHANGE_SELECT {
+            c.flow.nodes[i].flags = with_flag(c.flow.nodes[i].flags, bf.SELECTED, ch.a != 0.0)
+            c.flow.place_tree(i)
+        } else {
+            c.flow.edges[i].flags = with_flag(c.flow.edges[i].flags, bf.SELECTED, ch.a != 0.0)
+        }
+    }
+    list.len() > 0
+}
+
+fn with_flag(flags: u32, bit: u32, on: bool) -> u32 { if on { flags | bit } else { flags & (0xffff_ffff ^ bit) } }
