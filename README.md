@@ -1,12 +1,40 @@
-# blood-flow
+<div align="center">
 
-Node diagrams with [React Flow](https://reactflow.dev)'s interface, a core written in Blood and compiled to WebAssembly, and edges drawn by WebGPU. It works with React, without React, and inside Blood's own UI framework.
+<img src="docs/blood-flow.svg" alt="blood-flow" width="420">
+
+**Stupidly fast node diagrams, with React Flow's interface.**
+
+[Benchmarks](#benchmarks) · [Get started](#get-started) · [Examples](#examples) · [What works](#what-works) · [How it is tested](#how-it-is-tested)
 
 [![Watch the film: 47 seconds, with sound](docs/film.png)](film/blood-flow.mp4)
 
+</div>
+
+> [!WARNING]
+> **blood-flow is early work and will change.** The packages aren't published, so use them from this repository. What behaves like React Flow is listed under [What works](#what-works), and so is [what's missing](#not-there-yet).
+
+blood-flow draws diagrams of nodes and edges. The core is written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly, and WebGPU draws the edges.
+
+- **Fast.** 10,000 nodes open in 103 ms, against 1,244 ms for [React Flow](https://reactflow.dev), and pan with less than half the work per frame. [All the numbers](#benchmarks), including the ones where React Flow wins.
+- **Familiar.** Props, node and edge fields and CSS classes use React Flow's names. Trying it on existing code can start with changing the import.
+- **Your components are the nodes.** Any React component works, including forms, lists and nodes with hundreds of elements.
+- **React is optional.** The same core runs in plain JavaScript and in `ui`, Blood's own UI framework.
+- **Checked against the original.** 17 kinds of diagram and 71 interaction sequences run in both libraries with the same input, and the results are equal.
+
 ![A cloud diagram with groups inside groups](docs/nested.png)
 
-It is early work. The parts listed under [What works](#what-works) behave like React Flow in the tests below; [what's missing](#not-there-yet) is listed too. [PLAN.md](PLAN.md) has the design and the history. The packages aren't published: use them from this repository.
+## Get started
+
+You need Node, pnpm and [Blood 0.0.25](https://github.com/anomalyco/blood#get-started), plus `wasm-ld` for WebAssembly.
+
+```sh
+pnpm install
+pnpm build:wasm
+pnpm --filter bench exec vite build
+pnpm --filter bench exec vite preview --open
+```
+
+Add `?diagram=nested&lib=bf` to the address to see one of the test diagrams, or `lib=rf` to see it in React Flow. [PLAN.md](PLAN.md) has the design and the history.
 
 ## Examples
 
@@ -243,7 +271,6 @@ Production builds in Chromium with hardware WebGPU, a 1280×800 window on a 60 H
 ## Commands
 
 ```sh
-export PATH="$PWD/.tools/node/bin:$PWD/.tools/pnpm/node_modules/.bin:$PATH"
 pnpm install
 pnpm build:wasm && pnpm typecheck
 blood test bf && blood test bf.view
