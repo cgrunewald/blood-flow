@@ -27,7 +27,9 @@ const Class = memo(({ data }: any) => (
     <b>{data.label}</b>{data.rows.map((r: string) => <div key={r}>{r}</div>)}</div>
 ));
 /** Shows small print only where it can be read, and big type from far away. */
-const Small = ({ children, big }: any) => (lib.useViewport().zoom < 0.4 ? <strong className="far">{big}</strong> : children);
+const far = (zoom: number) => zoom < 0.4;
+const useFar: () => boolean = blood ? () => bf.useViewport((v) => far(v.zoom)) : () => (rf as any).useViewportStore((s: any) => far(s.transform[2]));
+const Small = ({ children, big }: any) => (useFar() ? <strong className="far">{big}</strong> : children);
 const Detail = memo(({ data, id }: any) => {
   const [note, setNote] = useState('');
   const [picked, pick] = useState('');
@@ -74,5 +76,5 @@ export function App() {
     }),
   });
   return <Root nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onInit={(f: any) => { flow = f; (window as any).flow = f; }}
-    onConnect={(c: any) => setEdges((es: any) => lib.addEdge(c, es))} minZoom={0.05} deleteKeyCode="Delete" onlyRenderVisibleElements={q.get('visible') === '1'} webgpu={blood ? q.get('gpu') !== '0' : undefined} {...view} />;
+    onConnect={(c: any) => setEdges((es: any) => lib.addEdge(c, es))} minZoom={0.05} deleteKeyCode="Delete" onlyRenderVisibleElements={q.get('visible') === '1' || (blood ? undefined : false)} webgpu={blood ? q.get('gpu') !== '0' : undefined} {...view} />;
 }

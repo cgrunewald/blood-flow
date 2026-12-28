@@ -403,6 +403,8 @@ export class Flow {
       changes.push(...this.readChanges(this.e.bf_expand_for(this.h, this.scratch.ptr, fresh.length)).nodes);
     }
     this.syncMoved();
+    // Nodes without a size were mounted to be measured. Those off screen can go again.
+    if (changes.length) this.mountedView = undefined;
     if (changes.length) this.updateMounted(new Set(changes.map((c) => this.slots.get(c.id)!)));
     this.emit({ nodes: changes, edges: [] });
     this.invalidate();
@@ -428,6 +430,29 @@ export class Flow {
     return id;
   }
   /** @internal */ handleName(id: number) { return this.handleNames[id] || null; }
+
+  private awayView?: Viewport & { w: number; h: number; mounted: readonly Mounted[] };
+
+  /** Marks mounted nodes that are off screen, so that the browser skips painting them and keeps what they remember. */
+  private updateAway() {
+    const v = this.view;
+    const m = this.awayView;
+    if (m && m.mounted === this.mounted && m.zoom === v.zoom && m.w === this.width && m.h === this.height
+      && Math.abs(m.x - v.x) < MOUNT_MARGIN && Math.abs(m.y - v.y) < MOUNT_MARGIN) return;
+    this.awayView = { ...v, w: this.width, h: this.height, mounted: this.mounted };
+    const n = this.nodes.length;
+    const count = this.e.bf_visible(this.h, this.width, this.height, MOUNT_MARGIN, this.scratch.ptr, this.scratch.u32(n).length) >>> 0;
+    const near = new Set(this.scratch.u32(n).subarray(0, count));
+    this.mounted.forEach((item, i) => {
+      const el = this.els.get(item.node.id);
+      const away = !!item.width && !!item.height && !near.has(this.mountedSlots[i]) && item.node.id !== this.input.held;
+      if (!el || away === ('away' in el.dataset)) return;
+      if (away) {
+        el.style.containIntrinsicSize = `${item.width}px ${item.height}px`;
+        el.dataset.away = '';
+      } else delete el.dataset.away;
+    });
+  }
 
   private updateMounted(changed?: Set<number>) {
     const v = this.view;
@@ -743,9 +768,12 @@ export class Flow {
     this.updateMounted();
     for (const id of this.moved) {
       const el = this.els.get(id);
-      if (el) this.placeElement(id, el);
+      if (!el) continue;
+      this.placeElement(id, el);
+      delete el.dataset.away;
     }
     this.moved.clear();
+    if (this.mountedView?.all) this.updateAway();
     this.shownZoom = zoom;
     this.viewportEl.style.transform = `translate(${x}px,${y}px) scale(${zoom})`;
     this.input.frame();

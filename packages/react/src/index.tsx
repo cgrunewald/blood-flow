@@ -53,9 +53,16 @@ const none = () => () => {};
 /** The flow around this component, or `null` until it has loaded. */
 export const useFlow = () => useContext(FlowContext);
 export const useNodeId = () => useContext(NodeContext)?.id ?? null;
-export function useViewport(): Viewport {
+/**
+ * The viewport, or what `select` makes of it. With `select` the component renders again only when the result changes:
+ * `useViewport((v) => v.zoom < 0.4)`. Return a plain value from it, not a new object.
+ */
+export function useViewport(): Viewport;
+export function useViewport<T>(select: (viewport: Viewport) => T): T;
+export function useViewport<T>(select?: (viewport: Viewport) => T): T | Viewport {
   const flow = useFlow();
-  return useSyncExternalStore(flow?.subscribeViewport ?? none, () => flow?.getViewport() ?? ORIGIN, () => ORIGIN);
+  const read = () => { const v = flow?.getViewport() ?? ORIGIN; return select ? select(v) : v; };
+  return useSyncExternalStore(flow?.subscribeViewport ?? none, read, () => (select ? select(ORIGIN) : ORIGIN));
 }
 /** The connection being dragged, or `null`. */
 export function useConnection(): ConnectionState | null {
