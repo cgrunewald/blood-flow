@@ -2,6 +2,8 @@
 
 Node diagrams with [React Flow](https://reactflow.dev)'s interface, a core written in Blood and compiled to WebAssembly, and edges drawn by WebGPU. It works with React, without React, and inside Blood's own UI framework.
 
+[![Watch the film: 47 seconds, with sound](docs/film.png)](film/blood-flow.mp4)
+
 ![A cloud diagram with groups inside groups](docs/nested.png)
 
 It is early work. The parts listed under [What works](#what-works) behave like React Flow in the tests below; [what's missing](#not-there-yet) is listed too. [PLAN.md](PLAN.md) has the design and the history. The packages aren't published: use them from this repository.
@@ -233,6 +235,10 @@ With only visible nodes mounted, React Flow is ahead on zooming and about level 
 ### How it was measured
 
 Production builds in Chromium with hardware WebGPU, a 1280×800 window on a 60 Hz display, at zoom 1. Each cell is the mean of 3 runs, with the libraries taking turns. Single runs typically land within 0.4 ms of their mean (1.3 ms at worst), so treat differences of 0.4 ms or less, which includes many of the zoom cells and all of `database` but its load time, as close to a tie. The machine was also doing light other work; the benchmark had half of its cores. Raw numbers are in [bench/results](bench/results) (`q-*`), and `node bench/run.mjs` repeats them.
+
+## The film
+
+[film/blood-flow.mp4](film/blood-flow.mp4) is written in Blood too, with [Bloodshot](https://github.com/anomalyco/bloodshot): picture, music and all. Its 17 small diagrams are the layouts that the tests compare, and its figures are the ones in the tables above. `film/make.sh <bloodshot checkout>` renders it again. The headline typeface is Noto Serif Display (SIL Open Font License).
 
 ## Commands
 
