@@ -366,18 +366,35 @@ fn lay_piece(nodes: Vec<u32>, inside: Vec<u32>, ports: Vec<Port>, links: Vec<Lin
         out.x[v] = (if sideways { p.along[i] } else { p.across[i] }) - out.w[v] / 2.0
         out.y[v] = (if sideways { p.across[i] } else { p.along[i] }) - out.h[v] / 2.0
     }
+    let ahead: f64 = if backwards { -1.0 } else { 1.0 }
     for k in 0..chain.len() {
-        let len: u64 = chain[k].len()
-        for q in 0..len {
-            // Two points, so that the edge runs straight past the whole rank.
-            let v: u64 = chain[k][if turned[k] { len - 1 - q } else { q }].to_u64()
-            let half: f64 = deep[p.rank[v].to_u64()] / 2.0
-            let first: f64 = if turned[k] != backwards { half } else { 0.0 - half }
-            for side in 0..2 {
-                let l: f64 = p.along[v] + (if side == 0 { first } else { 0.0 - first })
-                let c: f64 = p.across[v]
-                out.bends.push(Bend { edge: edges[k], parent: group, stage: stage[k], x: if sideways { l } else { c }, y: if sideways { c } else { l } })
+        // Where the edge goes, in the piece's own direction: how far along, and how far across.
+        let along: Vec<f64> = []
+        let across: Vec<f64> = []
+        let ends: Vec<u32> = [from[k], to[k]]
+        for side in 0..2 {
+            let v: u64 = ends[side].to_u64()
+            if side == 1 {
+                for u in chain[k] {
+                    // Two points, so that the edge runs straight past the whole rank.
+                    let half: f64 = deep[p.rank[u.to_u64()].to_u64()] / 2.0
+                    along.push(p.along[u.to_u64()] - ahead * half)
+                    across.push(p.across[u.to_u64()])
+                    along.push(p.along[u.to_u64()] + ahead * half)
+                    across.push(p.across[u.to_u64()])
+                }
             }
+            // A node much smaller than its rank: straight on to the rank's edge, clear of its neighbours.
+            let r: u64 = p.rank[v].to_u64()
+            if v < m && deep[r] - p.thick[v] > 24.0 {
+                along.push(p.along[v] + (if side == 0 { ahead } else { 0.0 - ahead }) * deep[r] / 2.0)
+                across.push(p.across[v])
+            }
+        }
+        let len: u64 = along.len()
+        for q in 0..len {
+            let i: u64 = if turned[k] { len - 1 - q } else { q }
+            out.bends.push(Bend { edge: edges[k], parent: group, stage: stage[k], x: if sideways { along[i] } else { across[i] }, y: if sideways { across[i] } else { along[i] } })
         }
     }
     (size_across, at)

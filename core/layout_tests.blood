@@ -152,14 +152,19 @@ test "an edge never runs through a box on its way past a rank, inside groups and
     for seed in 0..60 {
         let c: Case = random_case(seed, 1 + seed % 6, 10 + seed, seed * 2, seed % 2 == 0)
         let l: Layout = run(c, (seed % 4).to_u32())
-        assert l.bends.len() % 2 == 0
-        for k in 0..l.bends.len() / 2 {
-            let p: Bend = l.bends[k * 2]
-            let q: Bend = l.bends[k * 2 + 1]
-            assert p.edge == q.edge
-            let e: Link = c.links[p.edge.to_u64()]
+        let upright: bool = seed % 2 == (DOWN % 2).to_u64()
+        for k in 0..l.bends.len() {
+            // Each stretch that runs along the direction: between two points, or from the source to the first.
+            let q: Bend = l.bends[k]
+            let e: Link = c.links[q.edge.to_u64()]
+            let s: u64 = e.s.to_u64()
+            let first: bool = k == 0 || l.bends[k - 1].edge != q.edge
+            let p: Bend = if first { Bend { x: l.x[s] + l.w[s] / 2.0, y: l.y[s] + l.h[s] / 2.0, ..q } } else { l.bends[k - 1] }
+            if std.f64.abs(if upright { p.x - q.x } else { p.y - q.y }) > 0.01 { continue }
             for i in 0..c.w.len() {
-                if !holds(c, i, e.s) && !holds(c, i, e.t) {
+                // Setting out from the middle of a group, it passes what is in that.
+                let own: bool = first && holds(c, s, i.to_u32())
+                if !own && !holds(c, i, e.s) && !holds(c, i, e.t) {
                     checked += 1
                     assert !through(l, i, p, q)
                 }
@@ -179,4 +184,18 @@ test "an edge out of a group goes past its other nodes" {
     assert l.bends.len() == 4
     assert l.bends[0].x <= l.x[2] || l.bends[0].x >= l.x[2] + l.w[2]
     for k in 1..4 { assert l.bends[k].y >= l.bends[k - 1].y }
+}
+
+test "a line to a small box beside a tall one goes straight past the tall one" {
+    // 0 leads to the tall group 1, which holds 2 -> 3 -> 4, and to the small 5.
+    let c: Case = Case {
+        w: [100.0, 0.0, 100.0, 100.0, 100.0, 40.0], h: [40.0, 0.0, 40.0, 40.0, 40.0, 40.0]
+        parent: [NONE, NONE, 1, 1, 1, NONE]
+        links: [Link { s: 0, t: 1 }, Link { s: 2, t: 3 }, Link { s: 3, t: 4 }, Link { s: 0, t: 5 }]
+    }
+    let l: Layout = run(c, DOWN)
+    assert l.bends.len() == 1 && l.bends[0].edge == 3
+    assert std.f64.abs(l.bends[0].x - l.x[5] - l.w[5] / 2.0) < 0.01
+    assert std.f64.abs(l.bends[0].y - l.y[1]) < 0.01
+    assert l.y[5] > l.y[1] + 40.0
 }
