@@ -10,7 +10,7 @@ pub const SELECTABLE: u32 = 4
 pub const HIDDEN: u32 = 8
 pub const EXPAND_PARENT: u32 = 16
 
-const SELECTED_Z: f64 = 1000.0
+pub const SELECTED_Z: f64 = 1000.0
 
 /// How far a node may move.
 @derive(Copy, Eq)
@@ -57,7 +57,7 @@ pub fn Node.has(n: Node, flag: u32) -> bool { n.flags & flag != 0 }
 pub struct Handle { pub source: bool, pub id: u32, pub side: Side, pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
 
 @derive(Copy)
-pub struct Edge { pub s: u32, pub t: u32, pub sh: u32, pub th: u32, pub kind: u32, pub flags: u32, pub color: u32, pub width: u32 }
+pub struct Edge { pub s: u32, pub t: u32, pub sh: u32, pub th: u32, pub kind: u32, pub flags: u32, pub color: u32, pub width: u32, pub z_index: f64 }
 
 /// A node's handles are pool[at..at + len]. Nodes that were never measured borrow the span of a
 /// measured node of the same type; `own` is false for those.
@@ -94,6 +94,7 @@ pub struct Flow {
     pub changes: Vec<Change>
     pub node_extent: Extent = EVERYWHERE
     pub elevate: bool = true
+    pub elevate_edges: bool = true
     pub loose: bool = false
     pub snap: bool = false
     pub snap_x: f64 = 15.0

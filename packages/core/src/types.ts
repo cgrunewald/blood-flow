@@ -53,6 +53,7 @@ export interface FlowEdge<D = any> {
   deletable?: boolean;
   hidden?: boolean;
   animated?: boolean;
+  zIndex?: number;
   label?: string | number;
   className?: string;
   style?: any;
@@ -121,6 +122,7 @@ export interface FlowOptions {
   autoPanOnSelection?: boolean;
   autoPanSpeed?: number;
   elevateNodesOnSelect?: boolean;
+  elevateEdgesOnSelect?: boolean;
 
   /** `true`, or the mouse buttons that pan. */
   panOnDrag?: boolean | number[];

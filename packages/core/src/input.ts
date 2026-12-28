@@ -94,7 +94,7 @@ export class Input {
       const grip = node.dragHandle ? target.closest(node.dragHandle) : el;
       return left && !target.closest('.nodrag') && grip && el.contains(grip) ? this.drag(ev, node, el) : undefined;
     }
-    if (target.closest('.nopan')) return undefined;
+    if (target.closest('.nopan,.react-flow__edge')) return undefined;
     const p = this.point(ev);
     if (onPane && f.edgeIndexAt(p.x, p.y) !== undefined) return undefined;
     const pan = o.panOnDrag ?? true;
@@ -495,9 +495,11 @@ export class Input {
       if (f.isSelectable(node)) this.selectNode(slot, this.multi(ev), false);
       return o.onNodeClick?.(ev, node);
     }
-    if (target !== f.pane) return;
+    const drawn = target.closest<SVGElement>('.react-flow__edge');
+    // A press on one element released on another clicks their shared parent, the surface.
+    if (target !== f.pane && target !== f.surface && !drawn) return;
     const p = this.point(ev);
-    const index = f.edgeIndexAt(p.x, p.y);
+    const index = drawn ? f.edgeIndex(drawn.dataset.id) : f.edgeIndexAt(p.x, p.y);
     if (index !== undefined) {
       const edge = f.edgeAt(index);
       if (edge.selectable ?? o.elementsSelectable ?? true) {
@@ -565,7 +567,7 @@ export class Input {
     const f = this.flow;
     const target = ev.composedPath()[0] as HTMLElement;
     const node = f.getNode(target.closest<HTMLElement>('.react-flow__node')?.dataset.id ?? '');
-    if (f.options.zoomOnDoubleClick === false || target.closest('.nopan') || (node && f.isDraggable(node))) return;
+    if (f.options.zoomOnDoubleClick === false || target.closest('.nopan,.react-flow__edge') || (node && f.isDraggable(node))) return;
     const { x, y, zoom } = f.getViewport();
     const p = this.point(ev);
     const next = Math.min(f.options.maxZoom ?? 2, Math.max(f.options.minZoom ?? 0.5, zoom * (ev.shiftKey ? 0.5 : 2)));

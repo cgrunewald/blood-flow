@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client';
 const q = new URLSearchParams(location.search);
 const sync = q.get('sync');
+if (q.get('vanilla')) await import('./vanilla');
 const { App } = q.get('interact') ? { App: (await import('./interact')).App as any } : sync ? { App: (await import('./sync')).App as any } : q.get('lib') === 'bf' ? await import('./bf') : await import('./rf');
 const frames: number[] = [];
 let on = false;
@@ -10,6 +11,6 @@ Object.assign(window, {
   startFrames() { frames.length = 0; last = 0; on = true; requestAnimationFrame(tick); },
   stopFrames() { on = false; return frames.slice(); },
 });
-createRoot(document.getElementById('root')!).render(
+if (!q.get('vanilla')) createRoot(document.getElementById('root')!).render(
   <App lib={sync} n={+(q.get('n') ?? 1000)} zoom={+(q.get('zoom') ?? 1)} visible={q.get('visible') === '1'} />,
 );

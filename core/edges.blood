@@ -5,6 +5,8 @@ pub const KIND_BEZIER: u32 = 0
 pub const KIND_STRAIGHT: u32 = 1
 pub const KIND_STEP: u32 = 2
 pub const KIND_SMOOTH: u32 = 3
+/// Added to an edge's z-index so that it crosses as an unsigned number.
+pub const Z_BIAS: f64 = 1048576.0
 /// Drawn by the host, so skipped by the GPU.
 pub const EDGE_HOST_DRAWN: u32 = 32
 
@@ -13,9 +15,9 @@ pub struct Ends { pub a: Pt, pub sa: Side, pub b: Pt, pub sb: Side }
 
 pub fn Flow.set_edges(mut f: Flow, rows: [u32]) {
     f.edges.clear()
-    for e in 0..rows.len() / 8 {
-        let o: u64 = e * 8
-        f.edges.push(Edge { s: rows[o], t: rows[o + 1], sh: rows[o + 2], th: rows[o + 3], kind: rows[o + 4], flags: rows[o + 5], color: rows[o + 6], width: rows[o + 7] })
+    for e in 0..rows.len() / 9 {
+        let o: u64 = e * 9
+        f.edges.push(Edge { s: rows[o], t: rows[o + 1], sh: rows[o + 2], th: rows[o + 3], kind: rows[o + 4], flags: rows[o + 5], color: rows[o + 6], width: rows[o + 7], z_index: rows[o + 8].to_f64() - Z_BIAS })
     }
     f.index_edges()
 }
@@ -77,6 +79,20 @@ fn Flow.edge_handle(f: Flow, slot: u32, id: u32, source: bool) -> Option<Handle>
     .None
 }
 
+/// An edge's stacking order. Edges inside a group must show above it, so they rise with their nodes.
+pub fn Flow.edge_z(f: Flow, e: Edge) -> f64 {
+    let own: f64 = if f.elevate_edges && e.flags & SELECTED != 0 { e.z_index + SELECTED_Z } else { e.z_index }
+    own + std.f64.max(f.lift(e.s.to_u64()), f.lift(e.t.to_u64()))
+}
+
+fn Flow.lift(f: Flow, i: u64) -> f64 {
+    if f.nodes[i].parent != NONE || (f.elevate_edges && f.nodes[i].has(SELECTED)) { f.z[i] } else { 0.0 }
+}
+
+/// Whether the host draws this edge as SVG. The GPU canvas lies below every node, so it can't show
+/// raised edges, and it has no stepped lines.
+fn Flow.host_drawn(f: Flow, e: Edge) -> bool { e.flags & EDGE_HOST_DRAWN != 0 || e.kind > KIND_STRAIGHT || f.edge_z(e) > 0.0 }
+
 pub fn Flow.ends(f: Flow, e: Edge) -> Option<Ends> {
     if f.nodes[e.s.to_u64()].has(HIDDEN) || f.nodes[e.t.to_u64()].has(HIDDEN) || e.flags & HIDDEN != 0 { return .None }
     let .Some(s) = f.edge_handle(e.s, e.sh, true) else { return .None }
@@ -96,7 +112,7 @@ pub fn Flow.edge_gpu(f: Flow, k: u64, at: u64, mut out: [u32]) {
     out[at] = e.s
     out[at + 1] = e.t
     out[at + 3] = e.color
-    let skip: bool = e.flags & EDGE_HOST_DRAWN != 0 || e.kind > KIND_STRAIGHT
+    let skip: bool = f.host_drawn(e)
     match f.ends(e) {
         .Some(p) => {
             let i: u64 = e.s.to_u64()
@@ -124,7 +140,7 @@ pub fn Flow.visible_edges(f: Flow, width: f64, height: f64, margin: f64, host_on
     let n: u64 = 0
     for k in 0..f.edges.len() {
         let e: Edge = f.edges[k]
-        if host_only && e.flags & EDGE_HOST_DRAWN == 0 && e.kind <= KIND_STRAIGHT { continue }
+        if host_only && !f.host_drawn(e) { continue }
         if e.flags & HIDDEN != 0 { continue }
         let s: Rect = f.rect(e.s.to_u64())
         let b: Rect = Extent { x0: s.x, y0: s.y, x1: s.x + s.w, y1: s.y + s.h }.cover(f.rect(e.t.to_u64())).to_rect()

@@ -93,7 +93,7 @@ pub fn abi_borrow_handles(h: u64, from: u32, slots: [u32]) {
 }
 
 /// Settings: snap (0 or 1), snap x, snap y, elevate, loose, min zoom, max zoom, node extent (4),
-/// view extent (4).
+/// view extent (4), elevate edges.
 @export("bf_configure")
 pub fn abi_configure(h: u64, s: [f64]) {
     std.hot.with_box_mut<Flow, ()>(h) { mut f =>
@@ -106,6 +106,7 @@ pub fn abi_configure(h: u64, s: [f64]) {
         f.view.max = s[6]
         f.node_extent = Extent { x0: s[7], y0: s[8], x1: s[9], y1: s[10] }
         f.view.extent = Extent { x0: s[11], y0: s[12], x1: s[13], y1: s[14] }
+        f.elevate_edges = s[15] == 1.0
         f.place_all()
     }
 }
@@ -353,7 +354,8 @@ pub fn abi_selection_bounds(h: u64, mut out: [f64]) -> u32 {
 // ── Edges ─────────────────────────────────────────────────────────────────────────────────────
 
 /// Rows: source, target, source handle, target handle (0 = any), kind, flags, colour (0xRRGGBBAA,
-/// 0 = default), width in 1/16 pixels (0 = default).
+/// 0 = default), width in 1/16 pixels (0 = default),
+/// z-index plus `Z_BIAS`.
 @export("bf_set_edges")
 pub fn abi_set_edges(h: u64, rows: [u32]) { std.hot.with_box_mut<Flow, ()>(h) { mut f => f.set_edges(rows) } }
 
@@ -383,11 +385,12 @@ pub fn abi_node_edges_gpu(h: u64, slot: u32, mut out: [u32]) -> u32 {
     n.to_u32()
 }
 
-/// Writes source x, y, side, target x, y, side. Returns 0 if the edge can't be drawn.
+/// Writes source x, y, side, target x, y, side, stacking order. Returns 0 if the edge can't be drawn.
 @export("bf_edge_ends")
 pub fn abi_edge_ends(h: u64, k: u32, mut out: [f64]) -> u32 {
     let f: Flow = std.hot.box_take<Flow>(h)
     let e: Option<Ends> = f.ends(f.edges[k.to_u64()])
+    out[6] = f.edge_z(f.edges[k.to_u64()])
     std.hot.box_put<Flow>(h, move f)
     let .Some(p) = e else { return 0 }
     out[0] = p.a.x

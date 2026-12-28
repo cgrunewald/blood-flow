@@ -109,6 +109,8 @@ const cases = {
   'delete an edge': [click(190, 60), press('Backspace')],
   'typing does not delete': [click(...A), click(815, 262, 'Control'), press('x', 'Backspace')],
   'click an edge': [click(190, 60)],
+  'click an edge above its group': [click(220, 295)],
+  'click the edge of a selected node': [click(...B), click(190, 60)],
   'edge blocks panning': [drag([190, 60], [250, 120])],
   'pan': [drag([20, 550], [120, 500])],
   'pan from a fixed node': [drag([790, 60], [850, 100]), { options: { nodesDraggable: true } }],

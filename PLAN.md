@@ -278,12 +278,34 @@ React Flow at `69efc8e` passes its own suites here: 184 Chromium browser tests (
 
 The 10,000-node row at zoom 1 is the mean of 2 runs; the others are single runs. Our build has far fewer features so far, so these numbers must be repeated at milestone 5. GPU time is not measured. The display is 60 Hz, so the 8.3 ms frame target can't be confirmed by frame timing here.
 
+### Milestone 2: mostly done
+
+- **Geometry:** bezier, straight and smooth-step paths, fit-view and nodes-in-rectangle match `@xyflow/system` 1.0.2 exactly on random inputs. Run `node conformance/geometry.mjs`.
+- **Interaction:** 71 recorded mouse, key and touch sequences are played into both libraries. The reports and the final nodes, edges, viewport and stacking are equal. They cover dragging (single, selection, groups, extents, snapping, origins, parent growth, handles, thresholds, auto-pan, touch), selection, connections, deletion, panning and zooming. Run `node conformance/interact.mjs`, or add `--gpu` for a visible window with WebGPU edges.
+- **Without React:** `node conformance/vanilla.mjs`.
+- **Without WebGPU:** edges are drawn as SVG. The headless runs above use this path.
+- **Left:** connection lookup, a spatial index, edge reconnection, custom edge components, markers, resizing, and the ported unit tests.
+
+Main-thread milliseconds per frame, ours against React Flow's better setting:
+
+| Nodes | Zoom | Pan | Zoom | Drag | Load | Runs |
+|---|---|---|---|---|---|---|
+| 100 | 1 | 1.9 vs 2.2 | 1.5 vs 1.2 (slower) | 2.4 vs 2.8 | 84 ms vs 101 ms | 3 |
+| 1,000 | 1 | 1.8 vs 2.5 | 1.7 vs 2.3 | 2.1 vs 3.4 | 101 ms vs 193 ms | 2 |
+| 10,000 | 1 | 1.9 vs 4.8 | 1.7 vs 3.4 | 2.6 vs 7.8 | 132 ms vs 1,148 ms | 2 |
+| 10,000 | 0.2 | 11.3 vs 13.4 | 12.9 vs 18.2 | 14.3 vs 18.2 | 264 ms vs 1,312 ms | 1 |
+
+The zoom 1 rows for 1,000 and 10,000 nodes were measured before edges of selected nodes moved to SVG; a single run afterwards gave 2.9 vs 5.9 for dragging at 10,000. Load ends when nodes appear; our edges follow once the GPU has started.
+
+Deliberate differences from React Flow:
+
+- Nodes with a given width and height don't report a `dimensions` change on load.
+- When a parent grows on load, its child moves with it instead of staying outside.
+- During such a drag, `onNodeDrag` reports the position the node really gets.
+- Pointer events keep fractions of a pixel, which mouse events drop.
+- A handle is found under the pointer even when the pointer is over an icon inside it.
+
 Known weak spots:
 
-- Zooming at zoom 0.2 still drops frames (p95 33 ms, against 67 ms) because about 2,000 DOM nodes are on screen. GPU boxes for tiny nodes should fix this.
-- Small graphs load slower than React Flow because the first draw waits for the GPU. Nodes should appear before the GPU is ready.
-
-### Milestone 2: started
-
-- **Done:** bezier, straight and smooth-step paths, fit-view and nodes-in-rectangle, in Blood. 200,000 random inputs per function (2,000 for nodes-in-rectangle) with each of 4 seeds gave results identical to `@xyflow/system` 1.0.2. Run `node conformance/geometry.mjs`.
-- **Left:** node and edge changes, parents and subflows, extents, connection lookup, handle positions, z-order, a spatial index, and the ported unit tests.
+- At zoom 0.2, zooming and dragging still drop frames (p95 33 ms, against 50 and 33 ms) because about 2,000 DOM nodes are on screen. GPU boxes for tiny nodes should fix this.
+- Raised edges are SVG. Selecting thousands of nodes while zoomed far out puts every visible edge in SVG.

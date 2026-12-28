@@ -15,7 +15,8 @@ export { createHandle, nodeClass, renderNodes } from './dom';
 const MOUNT_MARGIN = 200;
 export const NONE = 0xffffffff;
 const NODE_ROW = 15;
-const EDGE_ROW = 8;
+const EDGE_ROW = 9;
+const Z_BIAS = 1048576;
 const EDGE_GPU = 8;
 /** Edges to refresh one by one; above this, uploading all of them is cheaper. */
 const FEW_EDGES = 64;
@@ -65,7 +66,9 @@ export class Flow {
   private els = new Map<string, HTMLElement>();
   private moved = new Set<string>();
   private staleEdges: Set<number> | 'all' = new Set();
+  /** Whether any edge may need SVG: because of its style, or because it is raised above nodes. */
   private anyHostDrawn = false;
+  private anySelected = false;
   private svgStale = true;
   private view: Viewport = { x: 0, y: 0, zoom: 1 };
   private shownZoom = 1;
@@ -139,7 +142,7 @@ export class Flow {
     const far = [[-Infinity, -Infinity], [Infinity, Infinity]];
     const [n, v] = [o.nodeExtent ?? far, o.translateExtent ?? far];
     const settings = [o.snapToGrid ? 1 : 0, ...(o.snapGrid ?? [15, 15]), o.elevateNodesOnSelect === false ? 0 : 1, o.connectionMode === 'loose' ? 1 : 0,
-      o.minZoom ?? 0.5, o.maxZoom ?? 2, ...n[0], ...n[1], ...v[0], ...v[1]];
+      o.minZoom ?? 0.5, o.maxZoom ?? 2, ...n[0], ...n[1], ...v[0], ...v[1], o.elevateEdgesOnSelect === false ? 0 : 1];
     const key = [...settings, o.edgeColor, o.selectedEdgeColor, o.edgeWidth, o.panOnDrag].join();
     const nodeKey = [o.nodesDraggable, o.elementsSelectable, o.nodeOrigin].join();
     if (key !== this.optionKey) {
@@ -151,6 +154,8 @@ export class Flow {
       this.colors.edge = rgba(o.edgeColor ?? (css.getPropertyValue('--xy-edge-stroke') || '#b1b1b7'));
       this.colors.selected = rgba(o.selectedEdgeColor ?? (css.getPropertyValue('--xy-edge-stroke-selected') || '#555'));
       this.syncMoved();
+      this.staleEdges = 'all';
+      this.svgStale = true;
       this.invalidate();
     }
     if (nodeKey !== this.nodeOptionKey) {
@@ -193,6 +198,7 @@ export class Flow {
     let same = prev.length === next.length;
     for (let i = 0; same && i < next.length; i++) same = prev[i].id === next[i].id;
     this.nodes = next;
+    this.anySelected = next.some((n) => n.selected);
     if (!same) return this.replaceNodes(next);
 
     const changed: number[] = [];
@@ -209,6 +215,7 @@ export class Flow {
         remount = true;
         this.edgesAt(slot);
       }
+      if (!prev[slot].selected !== !n.selected) this.edgesAt(slot);
       // Its handles may have changed while nobody was looking.
       if (!this.els.has(n.id) && (prev[slot].data !== n.data || prev[slot].type !== n.type)) this.known.delete(n.id);
     });
@@ -454,8 +461,8 @@ export class Flow {
       const o = i * EDGE_ROW;
       const kind = KINDS[e.type ?? 'default'] ?? 0;
       const s = e.style;
-      const host = kind > 1 || e.animated || e.label !== undefined || e.className || (s && Object.keys(s).some((k) => !GPU_STYLES.has(k)));
-      if (host) this.anyHostDrawn = true;
+      const host = kind > 1 || KINDS[e.type ?? 'default'] === undefined || e.animated || e.label !== undefined || e.className || (s && Object.keys(s).some((k) => !GPU_STYLES.has(k)));
+      if (host || e.selected || e.zIndex || this.getNode(e.source)!.parentId || this.getNode(e.target)!.parentId) this.anyHostDrawn = true;
       rows[o] = this.slots.get(e.source)!;
       rows[o + 1] = this.slots.get(e.target)!;
       rows[o + 2] = this.handleId(e.sourceHandle);
@@ -464,6 +471,7 @@ export class Flow {
       rows[o + 5] = (e.selected ? SELECTED : 0) | (e.selectable ?? selectable ? SELECTABLE : 0) | (e.hidden ? HIDDEN : 0) | (host ? HOST_DRAWN : 0);
       rows[o + 6] = s?.stroke ? packed(s.stroke) : 0;
       rows[o + 7] = s?.strokeWidth ? Math.round(parseFloat(s.strokeWidth) * 16) : 0;
+      rows[o + 8] = (e.zIndex ?? 0) + Z_BIAS;
     });
     this.e.bf_set_edges(this.h, this.scratch.ptr, rows.length);
     this.staleEdges = 'all';
@@ -479,6 +487,7 @@ export class Flow {
     return i === NONE ? undefined : i;
   }
   /** @internal */ edgeAt(index: number) { return this.live[index]; }
+  /** @internal */ edgeIndex(id: string | undefined) { return this.live.findIndex((e) => e.id === id); }
 
   private edgesAt(slot: number) {
     if (this.staleEdges !== 'all') this.staleEdges.add(slot);
@@ -508,16 +517,16 @@ export class Flow {
 
   private drawSvgEdges() {
     // While WebGPU is starting, wait instead of drawing SVG for a few frames.
-    if (this.gpu === undefined || (this.gpu && !this.anyHostDrawn) || !this.svgStale) return;
+    if (this.gpu === undefined || (this.gpu && !this.anyHostDrawn && !this.anySelected && this.svgEdges.empty) || !this.svgStale) return;
     this.svgStale = false;
     const n = this.live.length;
     const count = n ? this.e.bf_visible_edges(this.h, this.width, this.height, MOUNT_MARGIN, this.gpu ? 1 : 0, this.scratch.ptr, this.scratch.u32(n).length) >>> 0 : 0;
     const list = Array.from(this.scratch.u32(n).subarray(0, count));
-    this.svgEdges.update(this.e, this.small, list.map((i) => this.live[i]), (k): Ends | null => {
-      this.small.reserve(48);
-      if (!this.e.bf_edge_ends(this.h, list[k], this.small.ptr, 6)) return null;
-      const o = this.small.f64(6);
-      return { sourceX: o[0], sourceY: o[1], sourcePosition: SIDES[o[2]], targetX: o[3], targetY: o[4], targetPosition: SIDES[o[5]] };
+    this.svgEdges.update(this.e, this.small, list.map((i) => this.live[i]), (k): (Ends & { z: number }) | null => {
+      this.small.reserve(56);
+      if (!this.e.bf_edge_ends(this.h, list[k], this.small.ptr, 7)) return null;
+      const o = this.small.f64(7);
+      return { sourceX: o[0], sourceY: o[1], sourcePosition: SIDES[o[2]], targetX: o[3], targetY: o[4], targetPosition: SIDES[o[5]], z: o[6] };
     });
   }
 

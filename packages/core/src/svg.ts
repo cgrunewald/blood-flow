@@ -19,14 +19,17 @@ export function edgePath(e: Exports, s: Scratch, type: string | undefined, ends:
   return bezierPath(e, s, ends);
 }
 
-interface Item { group: SVGGElement; path: SVGPathElement; text?: SVGTextElement; edge?: FlowEdge; key: string }
+interface Item { svg: SVGSVGElement; group: SVGGElement; path: SVGPathElement; hit: SVGPathElement; text?: SVGTextElement; edge?: FlowEdge; key: string }
 
 export class SvgEdges {
-  readonly root = svg('svg', 'react-flow__edges');
+  /** Each edge has its own svg element, so that it can be stacked between nodes. */
+  readonly root = Object.assign(document.createElement('div'), { className: 'react-flow__edges' });
   private items = new Map<string, Item>();
 
+  get empty() { return this.items.size === 0; }
+
   /** Shows exactly these edges. `ends` returns null for an edge that can't be drawn. */
-  update(e: Exports, s: Scratch, edges: FlowEdge[], ends: (i: number) => Ends | null) {
+  update(e: Exports, s: Scratch, edges: FlowEdge[], ends: (i: number) => (Ends & { z: number }) | null) {
     const seen = new Set<string>();
     edges.forEach((edge, i) => {
       const at = ends(i);
@@ -34,10 +37,11 @@ export class SvgEdges {
       seen.add(edge.id);
       let item = this.items.get(edge.id);
       if (!item) {
-        item = { group: svg('g'), path: svg('path', 'react-flow__edge-path'), key: '' };
+        item = { svg: svg('svg'), group: svg('g'), path: svg('path', 'react-flow__edge-path'), hit: svg('path', 'react-flow__edge-interaction'), key: '' };
         item.group.dataset.id = edge.id;
-        item.group.append(item.path);
-        this.root.append(item.group);
+        item.group.append(item.path, item.hit);
+        item.svg.append(item.group);
+        this.root.append(item.svg);
         this.items.set(edge.id, item);
       }
       if (item.edge !== edge) this.restyle(item, edge);
@@ -45,13 +49,15 @@ export class SvgEdges {
       if (key === item.key) return;
       item.key = key;
       const [d, x, y] = edgePath(e, s, edge.type, at);
+      item.svg.style.zIndex = String(at.z);
       item.path.setAttribute('d', d);
+      item.hit.setAttribute('d', d);
       item.text?.setAttribute('x', String(x));
       item.text?.setAttribute('y', String(y));
     });
     for (const [id, item] of this.items) {
       if (seen.has(id)) continue;
-      item.group.remove();
+      item.svg.remove();
       this.items.delete(id);
     }
   }
@@ -59,7 +65,7 @@ export class SvgEdges {
   private restyle(item: Item, edge: FlowEdge) {
     item.edge = edge;
     item.key = '';
-    item.group.setAttribute('class', `react-flow__edge ${edge.className ?? ''}${edge.animated ? ' animated' : ''}${edge.selected ? ' selected' : ''}`);
+    item.group.setAttribute('class', `react-flow__edge ${edge.className ?? ''}${edge.animated ? ' animated' : ''}${edge.selected ? ' selected' : ''}${edge.selectable === false ? '' : ' selectable'}`);
     item.path.removeAttribute('style');
     // React's style objects and `CSSStyleDeclaration` use the same names. Bare numbers are fine for strokes.
     for (const [name, value] of Object.entries(edge.style ?? {})) (item.path.style as any)[name] = String(value);

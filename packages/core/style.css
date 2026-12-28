@@ -12,12 +12,15 @@
 .react-flow__node.selectable { cursor: pointer }
 .react-flow__node.draggable { cursor: grab }
 .react-flow__node.draggable.dragging { cursor: grabbing }
-.react-flow__edges, .react-flow__connectionline { position: absolute; overflow: visible; pointer-events: none }
+.react-flow__edges { position: absolute }
+.react-flow__edges svg, .react-flow__connectionline { position: absolute; overflow: visible; pointer-events: none }
 .react-flow__connectionline { z-index: 1001 }
 .react-flow__edge-path, .react-flow__connection-path { fill: none; stroke: var(--xy-edge-stroke, #b1b1b7); stroke-width: var(--xy-edge-stroke-width, 1) }
 .react-flow__edge.selected .react-flow__edge-path { stroke: var(--xy-edge-stroke-selected, #555) }
 .react-flow__edge.animated .react-flow__edge-path { stroke-dasharray: 5; animation: blood-flow-dash .5s linear infinite }
 .react-flow__edge-text { font-size: 10px; text-anchor: middle; dominant-baseline: central; paint-order: stroke; stroke: #fff; stroke-width: 4px }
+.react-flow__edge-interaction { fill: none; stroke: transparent; stroke-width: 20px; pointer-events: stroke }
+.react-flow__edge.selectable .react-flow__edge-interaction { cursor: pointer }
 @keyframes blood-flow-dash { from { stroke-dashoffset: 10 } }
 .react-flow__handle { position: absolute; min-width: 5px; min-height: 5px; pointer-events: none }
 .react-flow__handle.connectable { pointer-events: all; cursor: crosshair }
