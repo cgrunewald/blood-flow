@@ -22,9 +22,19 @@ pub struct LayoutOptions {
 @derive(Copy)
 pub struct Link { pub s: u32, pub t: u32, pub label_w: f64 = 0.0, pub label_h: f64 = 0.0 }
 
-/// A point that edge `edge` runs through, inside group `parent`. An edge's bends are in order.
+/// A point that edge `edge` runs through, inside group `parent`. An edge's bends are in order, and
+/// come in pairs: where it enters a rank and where it leaves it.
 @derive(Copy)
-pub struct Bend { pub edge: u32, pub parent: u32, pub x: f64, pub y: f64 }
+pub struct Bend { pub edge: u32, pub parent: u32, pub stage: u32, pub x: f64, pub y: f64 }
+
+/// Where edge `edge` leaves (or enters) a group on its way from (or to) `node`, directly inside it.
+/// It gets a lane of its own there, so that it doesn't run under the group's other nodes.
+@derive(Copy)
+priv struct Port { edge: u32, node: u32, out: bool, stage: u32 }
+
+/// The stage of an edge's bends in the group that holds both its ends. The ways out of the source's
+/// groups come before it, the innermost first, and the ways into the target's groups after it.
+const BETWEEN: u32 = 0x8000_0000
 
 pub struct Layout {
     pub x: Vec<f64>
@@ -76,9 +86,11 @@ pub fn layout(w0: Vec<f64>, h0: Vec<f64>, parent: Vec<u32>, links: Vec<Link>, o:
     // Children and edges by group; the last list is for what is in no group.
     let kids: Vec<Vec<u32>> = []
     let inner: Vec<Vec<u32>> = []
+    let ports: Vec<Vec<Port>> = []
     for _ in 0..n + 1 {
         kids.push([])
         inner.push([])
+        ports.push([])
     }
     for i in 0..n { kids[home(parent[i], n)].push(i.to_u32()) }
     let lifted: Vec<Link> = links.clone()
@@ -94,6 +106,18 @@ pub fn layout(w0: Vec<f64>, h0: Vec<f64>, parent: Vec<u32>, links: Vec<Link>, o:
         if a != b {
             lifted[e] = Link { s: a, t: b, ..links[e] }
             inner[home(parent[a.to_u64()], n)].push(e.to_u32())
+            let v: u32 = links[e].s
+            while v != a {
+                let g: u64 = parent[v.to_u64()].to_u64()
+                ports[g].push(Port { edge: e.to_u32(), node: v, out: true, stage: BETWEEN - 1 - depth[g] })
+                v = g.to_u32()
+            }
+            v = links[e].t
+            while v != b {
+                let g: u64 = parent[v.to_u64()].to_u64()
+                ports[g].push(Port { edge: e.to_u32(), node: v, out: false, stage: BETWEEN + 1 + depth[g] })
+                v = g.to_u32()
+            }
         }
     }
 
@@ -102,7 +126,7 @@ pub fn layout(w0: Vec<f64>, h0: Vec<f64>, parent: Vec<u32>, links: Vec<Link>, o:
         d -= 1
         for i in 0..n {
             if depth[i] == d && kids[i].len() > 0 {
-                let (gw, gh) = arrange(kids[i], inner[i], lifted, i.to_u32(), o, mut out)
+                let (gw, gh) = arrange(kids[i], inner[i], ports[i], lifted, i.to_u32(), o, mut out)
                 for k in kids[i] {
                     out.x[k.to_u64()] = out.x[k.to_u64()] + o.pad
                     out.y[k.to_u64()] = out.y[k.to_u64()] + o.pad + o.title
@@ -112,7 +136,7 @@ pub fn layout(w0: Vec<f64>, h0: Vec<f64>, parent: Vec<u32>, links: Vec<Link>, o:
             }
         }
     }
-    let _ = arrange(kids[n], inner[n], lifted, NONE, o, mut out)
+    let _ = arrange(kids[n], inner[n], ports[n], lifted, NONE, o, mut out)
 
     // Everything is placed inside its own group so far. Move the groups' insides along with them.
     for level in 1..deepest + 1 {
@@ -131,13 +155,14 @@ pub fn layout(w0: Vec<f64>, h0: Vec<f64>, parent: Vec<u32>, links: Vec<Link>, o:
             out.bends[k] = Bend { x: b.x + out.x[p] + o.pad, y: b.y + out.y[p] + o.pad + o.title, ..b }
         }
     }
+    out.bends.sort_by() { a, b => if a.edge != b.edge { a.edge.cmp(b.edge) } else { a.stage.cmp(b.stage) } }
     out
 }
 
 fn home(parent: u32, n: u64) -> u64 { if parent == NONE { n } else { parent.to_u64() } }
 
 /// Lays out what is directly inside one group, from its top-left corner. Returns the size it took.
-fn arrange(nodes: Vec<u32>, edges: Vec<u32>, links: Vec<Link>, group: u32, o: LayoutOptions, mut out: Layout) -> (f64, f64) {
+fn arrange(nodes: Vec<u32>, edges: Vec<u32>, ports: Vec<Port>, links: Vec<Link>, group: u32, o: LayoutOptions, mut out: Layout) -> (f64, f64) {
     let m: u64 = nodes.len()
     if m == 0 { return (0.0, 0.0) }
     let sideways: bool = o.dir == RIGHT || o.dir == LEFT
@@ -155,24 +180,27 @@ fn arrange(nodes: Vec<u32>, edges: Vec<u32>, links: Vec<Link>, group: u32, o: La
     let piece_of: Vec<u32> = Vec.filled<u32>(m, NONE)
     let members: Vec<Vec<u32>> = []
     let owned: Vec<Vec<u32>> = []
+    let gates: Vec<Vec<Port>> = []
     for i in 0..m {
         let r: u64 = root_of(mut up, i.to_u32()).to_u64()
         if piece_of[r] == NONE {
             piece_of[r] = members.len().to_u32()
             members.push([])
             owned.push([])
+            gates.push([])
         }
         piece_of[i] = piece_of[r]
         members[piece_of[r].to_u64()].push(nodes[i])
     }
     for e in edges { owned[piece_of[local[links[e.to_u64()].s.to_u64()].to_u64()].to_u64()].push(e) }
+    for g in ports { gates[piece_of[local[g.node.to_u64()].to_u64()].to_u64()].push(g) }
 
     let pw: Vec<f64> = []
     let ph: Vec<f64> = []
     let first_bend: Vec<u64> = []
     for k in 0..members.len() {
         first_bend.push(out.bends.len())
-        let (a, l) = lay_piece(members[k], owned[k], links, group, o, mut out)
+        let (a, l) = lay_piece(members[k], owned[k], gates[k], links, group, o, mut out)
         pw.push(if sideways { l } else { a })
         ph.push(if sideways { a } else { l })
     }
@@ -229,7 +257,7 @@ fn root_of(mut up: Vec<u32>, i: u32) -> u32 {
 }
 
 /// Lays out one connected piece. Returns its size across and along.
-fn lay_piece(nodes: Vec<u32>, edges: Vec<u32>, links: Vec<Link>, group: u32, o: LayoutOptions, mut out: Layout) -> (f64, f64) {
+fn lay_piece(nodes: Vec<u32>, inside: Vec<u32>, ports: Vec<Port>, links: Vec<Link>, group: u32, o: LayoutOptions, mut out: Layout) -> (f64, f64) {
     let m: u64 = nodes.len()
     let sideways: bool = o.dir == RIGHT || o.dir == LEFT
     let backwards: bool = o.dir == UP || o.dir == LEFT
@@ -242,9 +270,12 @@ fn lay_piece(nodes: Vec<u32>, edges: Vec<u32>, links: Vec<Link>, group: u32, o: 
         wide.push(if sideways { out.h[v] } else { out.w[v] })
         thick.push(if sideways { out.w[v] } else { out.h[v] })
     }
+    let edges: Vec<u32> = inside.clone()
+    let stage: Vec<u32> = []
     let from: Vec<u32> = []
     let to: Vec<u32> = []
     for e in edges {
+        stage.push(BETWEEN)
         from.push(local[links[e.to_u64()].s.to_u64()])
         to.push(local[links[e.to_u64()].t.to_u64()])
     }
@@ -260,8 +291,31 @@ fn lay_piece(nodes: Vec<u32>, edges: Vec<u32>, links: Vec<Link>, group: u32, o: 
     let count: u64 = 0
     for r in rank { if r.to_u64() + 1 > count { count = r.to_u64() + 1 } }
 
+    // Edges from outside come in through a rank before the first, and leave through one after the last.
+    let entries: bool = false
+    let exits: bool = false
+    for g in ports { if g.out { exits = true } else { entries = true } }
+    if entries {
+        for i in 0..m { rank[i] = rank[i] + 1 }
+        count += 1
+    }
+    if exits { count += 1 }
+    for g in ports {
+        let gate: u32 = wide.len().to_u32()
+        wide.push(2.0)
+        thick.push(0.0)
+        rank.push(if g.out { count.to_u32() - 1 } else { 0 })
+        edges.push(g.edge)
+        stage.push(g.stage)
+        turned.push(false)
+        from.push(if g.out { local[g.node.to_u64()] } else { gate })
+        to.push(if g.out { gate } else { local[g.node.to_u64()] })
+    }
+
     // Room between ranks: more where an edge with a label sets off.
     let room: Vec<f64> = Vec.filled<f64>(count, o.rank_gap)
+    if entries { room[0] = o.rank_gap * 0.4 }
+    if exits { room[count - 2] = o.rank_gap * 0.4 }
     let steps: Vec<Step> = []
     let chain: Vec<Vec<u32>> = []
     for k in 0..from.len() {
@@ -269,12 +323,13 @@ fn lay_piece(nodes: Vec<u32>, edges: Vec<u32>, links: Vec<Link>, group: u32, o: 
         let r0: u64 = rank[from[k].to_u64()].to_u64()
         let r1: u64 = rank[to[k].to_u64()].to_u64()
         let deep: f64 = if sideways { l.label_w } else { l.label_h }
-        if deep > 0.0 {
+        if deep > 0.0 && stage[k] == BETWEEN {
             let at: u64 = (r0 + r1 - 1) / 2
             room[at] = std.f64.max(room[at], deep + o.rank_gap * 0.6)
         }
         let via: Vec<u32> = []
         let last: u32 = from[k]
+        if from[k].to_u64() >= m { via.push(from[k]) }
         for r in r0 + 1..r1 {
             let v: u32 = wide.len().to_u32()
             wide.push(2.0)
@@ -285,6 +340,7 @@ fn lay_piece(nodes: Vec<u32>, edges: Vec<u32>, links: Vec<Link>, group: u32, o: 
             last = v
         }
         steps.push(Step { u: last, v: to[k], weight: if last == from[k] { 1.0 } else { 2.0 } })
+        if to[k].to_u64() >= m { via.push(to[k]) }
         chain.push(via)
     }
 
@@ -320,7 +376,7 @@ fn lay_piece(nodes: Vec<u32>, edges: Vec<u32>, links: Vec<Link>, group: u32, o: 
             for side in 0..2 {
                 let l: f64 = p.along[v] + (if side == 0 { first } else { 0.0 - first })
                 let c: f64 = p.across[v]
-                out.bends.push(Bend { edge: edges[k], parent: group, x: if sideways { l } else { c }, y: if sideways { c } else { l } })
+                out.bends.push(Bend { edge: edges[k], parent: group, stage: stage[k], x: if sideways { l } else { c }, y: if sideways { c } else { l } })
             }
         }
     }

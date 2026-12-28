@@ -130,3 +130,53 @@ test "the same diagram always gets the same layout" {
     let b: Layout = run(c, DOWN)
     for i in 0..a.x.len() { assert a.x[i] == b.x[i] && a.y[i] == b.y[i] }
 }
+
+/// Whether the straight piece from `p` to `q`, which runs along one axis, passes through node `i`.
+fn through(l: Layout, i: u64, p: Bend, q: Bend) -> bool {
+    let e: f64 = 0.01
+    std.f64.max(p.x, q.x) > l.x[i] + e && std.f64.min(p.x, q.x) < l.x[i] + l.w[i] - e
+        && std.f64.max(p.y, q.y) > l.y[i] + e && std.f64.min(p.y, q.y) < l.y[i] + l.h[i] - e
+}
+
+fn holds(c: Case, group: u64, v: u32) -> bool {
+    let p: u32 = v
+    while p != NONE {
+        if p.to_u64() == group { return true }
+        p = c.parent[p.to_u64()]
+    }
+    false
+}
+
+test "an edge never runs through a box on its way past a rank, inside groups and out" {
+    let checked: u64 = 0
+    for seed in 0..60 {
+        let c: Case = random_case(seed, 1 + seed % 6, 10 + seed, seed * 2, seed % 2 == 0)
+        let l: Layout = run(c, (seed % 4).to_u32())
+        assert l.bends.len() % 2 == 0
+        for k in 0..l.bends.len() / 2 {
+            let p: Bend = l.bends[k * 2]
+            let q: Bend = l.bends[k * 2 + 1]
+            assert p.edge == q.edge
+            let e: Link = c.links[p.edge.to_u64()]
+            for i in 0..c.w.len() {
+                if !holds(c, i, e.s) && !holds(c, i, e.t) {
+                    checked += 1
+                    assert !through(l, i, p, q)
+                }
+            }
+        }
+    }
+    assert checked > 10000
+}
+
+test "an edge out of a group goes past its other nodes" {
+    // Group 0 holds 1 -> 2; 1 also leads out to 3.
+    let c: Case = Case {
+        w: [0.0, 100.0, 100.0, 100.0], h: [0.0, 40.0, 40.0, 40.0], parent: [NONE, 0, 0, NONE]
+        links: [Link { s: 1, t: 2 }, Link { s: 1, t: 3 }]
+    }
+    let l: Layout = run(c, DOWN)
+    assert l.bends.len() == 4
+    assert l.bends[0].x <= l.x[2] || l.bends[0].x >= l.x[2] + l.w[2]
+    for k in 1..4 { assert l.bends[k].y >= l.bends[k - 1].y }
+}
