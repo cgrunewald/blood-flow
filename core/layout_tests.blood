@@ -1,0 +1,132 @@
+namespace bf
+
+/// A small repeatable random source.
+@derive(Copy)
+priv struct Dice { s: u64 }
+fn Dice.roll(mut d: Dice, n: u64) -> u64 {
+    d.s = (d.s * 48271) % 2147483647
+    d.s % n
+}
+
+priv struct Case { w: Vec<f64>, h: Vec<f64>, parent: Vec<u32>, links: Vec<Link> }
+
+/// `groups` nodes that may hold others, then `n` plain ones. `loops` allows edges backwards.
+fn random_case(seed: u64, groups: u64, n: u64, edges: u64, loops: bool) -> Case {
+    let d: Dice = Dice { s: seed + 1 }
+    let c: Case = Case { w: [], h: [], parent: [], links: [] }
+    for i in 0..groups + n {
+        c.w.push(40.0 + d.roll(160).to_f64())
+        c.h.push(20.0 + d.roll(80).to_f64())
+        let p: u64 = d.roll(groups + 1)
+        // A group only goes inside an earlier one, so that none contains itself.
+        c.parent.push(if p < groups && p < i { p.to_u32() } else { NONE })
+    }
+    for _ in 0..edges {
+        let a: u64 = d.roll(groups + n)
+        let b: u64 = d.roll(groups + n)
+        if loops || a < b { c.links.push(Link { s: a.to_u32(), t: b.to_u32() }) }
+    }
+    c
+}
+
+fn run(c: Case, dir: u32) -> Layout { layout(c.w, c.h, c.parent, c.links, LayoutOptions { dir }) }
+
+fn apart(l: Layout, i: u64, j: u64) -> bool {
+    let e: f64 = 0.001
+    l.x[i] + l.w[i] <= l.x[j] + e || l.x[j] + l.w[j] <= l.x[i] + e || l.y[i] + l.h[i] <= l.y[j] + e || l.y[j] + l.h[j] <= l.y[i] + e
+}
+
+/// Nothing overlaps its siblings, and everything lies inside its group.
+fn sound(c: Case, l: Layout) -> bool {
+    let e: f64 = 0.001
+    for i in 0..c.w.len() {
+        if !std.f64.is_finite(l.x[i]) || !std.f64.is_finite(l.y[i]) { return false }
+        if c.parent[i] != NONE {
+            let p: u64 = c.parent[i].to_u64()
+            if l.x[i] < l.x[p] - e || l.y[i] < l.y[p] - e || l.x[i] + l.w[i] > l.x[p] + l.w[p] + e || l.y[i] + l.h[i] > l.y[p] + l.h[p] + e { return false }
+        }
+        for j in 0..i { if c.parent[i] == c.parent[j] && !apart(l, i, j) { return false } }
+    }
+    true
+}
+
+test "random diagrams never overlap and stay inside their groups, in every direction" {
+    for seed in 0..60 {
+        let c: Case = random_case(seed, seed % 6, 5 + seed, seed * 2, seed % 2 == 0)
+        assert sound(c, run(c, (seed % 4).to_u32()))
+    }
+}
+
+test "without loops every edge points along the direction" {
+    for seed in 0..40 {
+        let c: Case = random_case(seed, 0, 30, 60, false)
+        for dir in 0u32..4 {
+            let l: Layout = run(c, dir)
+            for k in c.links {
+                let s: u64 = k.s.to_u64()
+                let t: u64 = k.t.to_u64()
+                assert match dir {
+                    0 => l.y[s] + l.h[s] < l.y[t]
+                    1 => l.x[s] + l.w[s] < l.x[t]
+                    2 => l.y[t] + l.h[t] < l.y[s]
+                    _ => l.x[t] + l.w[t] < l.x[s]
+                }
+            }
+        }
+    }
+}
+
+test "a chain is a straight line and a parent stands over the middle of its children" {
+    let chain: Case = Case { w: [100.0, 60.0, 140.0], h: [40.0, 40.0, 40.0], parent: [NONE, NONE, NONE], links: [Link { s: 0, t: 1 }, Link { s: 1, t: 2 }] }
+    let l: Layout = run(chain, DOWN)
+    for i in 1..3 { assert std.f64.abs(l.x[i] + l.w[i] / 2.0 - l.x[0] - l.w[0] / 2.0) < 0.5 }
+    let tree: Case = Case { w: [100.0, 100.0, 100.0], h: [40.0, 40.0, 40.0], parent: [NONE, NONE, NONE], links: [Link { s: 0, t: 1 }, Link { s: 0, t: 2 }] }
+    let t: Layout = run(tree, DOWN)
+    assert std.f64.abs(t.x[0] - (t.x[1] + t.x[2]) / 2.0) < 0.5
+    assert t.y[1] == t.y[2]
+}
+
+test "crossings that can be avoided are" {
+    // a->d, b->c with c before d in the list: the order must flip.
+    let c: Case = Case {
+        w: [50.0, 50.0, 50.0, 50.0, 50.0], h: [20.0, 20.0, 20.0, 20.0, 20.0], parent: [NONE, NONE, NONE, NONE, NONE]
+        links: [Link { s: 0, t: 1 }, Link { s: 0, t: 2 }, Link { s: 1, t: 4 }, Link { s: 2, t: 3 }]
+    }
+    let l: Layout = run(c, DOWN)
+    assert (l.x[1] < l.x[2]) == (l.x[4] < l.x[3])
+}
+
+test "a long edge bends around the boxes it passes, in order from its source" {
+    let c: Case = Case {
+        w: [100.0, 100.0, 100.0], h: [40.0, 40.0, 40.0], parent: [NONE, NONE, NONE]
+        links: [Link { s: 0, t: 1 }, Link { s: 1, t: 2 }, Link { s: 0, t: 2 }]
+    }
+    for dir in 0u32..4 {
+        let l: Layout = run(c, dir)
+        assert l.bends.len() == 2
+        for b in l.bends {
+            assert b.edge == 2
+            assert b.x <= l.x[1] || b.x >= l.x[1] + l.w[1] || b.y <= l.y[1] || b.y >= l.y[1] + l.h[1]
+        }
+        let near: f64 = std.f64.abs(l.bends[0].x - l.x[0]) + std.f64.abs(l.bends[0].y - l.y[0])
+        let far: f64 = std.f64.abs(l.bends[1].x - l.x[0]) + std.f64.abs(l.bends[1].y - l.y[0])
+        assert near < far
+    }
+}
+
+test "loops, edges to itself, doubled edges, edges into its own group and nothing at all" {
+    let none: Case = Case { w: [], h: [], parent: [], links: [] }
+    assert run(none, DOWN).x.len() == 0
+    let c: Case = Case {
+        w: [10.0, 50.0, 50.0], h: [10.0, 20.0, 20.0], parent: [NONE, 0, 0]
+        links: [Link { s: 1, t: 1 }, Link { s: 1, t: 2 }, Link { s: 1, t: 2 }, Link { s: 2, t: 1 }, Link { s: 0, t: 1 }]
+    }
+    assert sound(c, run(c, RIGHT))
+}
+
+test "the same diagram always gets the same layout" {
+    let c: Case = random_case(7, 4, 60, 120, true)
+    let a: Layout = run(c, DOWN)
+    let b: Layout = run(c, DOWN)
+    for i in 0..a.x.len() { assert a.x[i] == b.x[i] && a.y[i] == b.y[i] }
+}

@@ -1,0 +1,744 @@
+/// Automatic layout. Boxes are ranked along the direction of the edges, ordered inside each rank to
+/// cross as few edges as possible, and then moved together so that edges run straight. A group is
+/// laid out on its own, from the innermost out, and then takes part as one box.
+namespace bf
+
+pub const DOWN: u32 = 0
+pub const RIGHT: u32 = 1
+pub const UP: u32 = 2
+pub const LEFT: u32 = 3
+
+@derive(Copy)
+pub struct LayoutOptions {
+    pub dir: u32 = DOWN
+    /// Between neighbours in one rank, and between ranks.
+    pub gap: f64 = 40.0
+    pub rank_gap: f64 = 60.0
+    /// Inside a group: on every side, and more at the top for its title.
+    pub pad: f64 = 24.0
+    pub title: f64 = 24.0
+}
+
+@derive(Copy)
+pub struct Link { pub s: u32, pub t: u32, pub label_w: f64 = 0.0, pub label_h: f64 = 0.0 }
+
+/// A point that edge `edge` runs through, inside group `parent`. An edge's bends are in order.
+@derive(Copy)
+pub struct Bend { pub edge: u32, pub parent: u32, pub x: f64, pub y: f64 }
+
+pub struct Layout {
+    pub x: Vec<f64>
+    pub y: Vec<f64>
+    pub w: Vec<f64>
+    pub h: Vec<f64>
+    pub bends: Vec<Bend>
+}
+
+/// One step of an edge between two neighbouring ranks. `weight` says how straight it wants to be.
+@derive(Copy)
+priv struct Step { u: u32, v: u32, weight: f64 }
+
+/// A connected piece of one group: `m` boxes, then the stand-ins that carry long edges past ranks.
+/// `across` runs along a rank and `along` from rank to rank, whatever the direction on screen.
+priv struct Piece {
+    m: u64
+    wide: Vec<f64>
+    thick: Vec<f64>
+    rank: Vec<u32>
+    steps: Vec<Step>
+    // Rank r holds order[start[r]..start[r + 1]].
+    start: Vec<u32>
+    order: Vec<u32>
+    place: Vec<u32>
+    // Neighbours of i in the rank before are before[first_before[i]..first_before[i + 1]].
+    first_before: Vec<u32>
+    before: Vec<Step>
+    first_after: Vec<u32>
+    after: Vec<Step>
+    across: Vec<f64>
+    along: Vec<f64>
+}
+
+pub fn layout(w0: Vec<f64>, h0: Vec<f64>, parent: Vec<u32>, links: Vec<Link>, o: LayoutOptions) -> Layout {
+    let n: u64 = w0.len()
+    let out: Layout = Layout { x: Vec.filled<f64>(n, 0.0), y: Vec.filled<f64>(n, 0.0), w: w0.clone(), h: h0.clone(), bends: [] }
+    let depth: Vec<u32> = Vec.filled<u32>(n, 0)
+    let deepest: u32 = 0
+    for i in 0..n {
+        let p: u32 = parent[i]
+        while p != NONE {
+            depth[i] = depth[i] + 1
+            p = parent[p.to_u64()]
+        }
+        if depth[i] > deepest { deepest = depth[i] }
+    }
+
+    // Children and edges by group; the last list is for what is in no group.
+    let kids: Vec<Vec<u32>> = []
+    let inner: Vec<Vec<u32>> = []
+    for _ in 0..n + 1 {
+        kids.push([])
+        inner.push([])
+    }
+    for i in 0..n { kids[home(parent[i], n)].push(i.to_u32()) }
+    let lifted: Vec<Link> = links.clone()
+    for e in 0..links.len() {
+        let a: u32 = links[e].s
+        let b: u32 = links[e].t
+        while depth[a.to_u64()] > depth[b.to_u64()] { a = parent[a.to_u64()] }
+        while depth[b.to_u64()] > depth[a.to_u64()] { b = parent[b.to_u64()] }
+        while a != b && parent[a.to_u64()] != parent[b.to_u64()] {
+            a = parent[a.to_u64()]
+            b = parent[b.to_u64()]
+        }
+        if a != b {
+            lifted[e] = Link { s: a, t: b, ..links[e] }
+            inner[home(parent[a.to_u64()], n)].push(e.to_u32())
+        }
+    }
+
+    let d: u32 = deepest + 1
+    while d > 0 {
+        d -= 1
+        for i in 0..n {
+            if depth[i] == d && kids[i].len() > 0 {
+                let (gw, gh) = arrange(kids[i], inner[i], lifted, i.to_u32(), o, mut out)
+                for k in kids[i] {
+                    out.x[k.to_u64()] = out.x[k.to_u64()] + o.pad
+                    out.y[k.to_u64()] = out.y[k.to_u64()] + o.pad + o.title
+                }
+                out.w[i] = gw + 2.0 * o.pad
+                out.h[i] = gh + 2.0 * o.pad + o.title
+            }
+        }
+    }
+    let _ = arrange(kids[n], inner[n], lifted, NONE, o, mut out)
+
+    // Everything is placed inside its own group so far. Move the groups' insides along with them.
+    for level in 1..deepest + 1 {
+        for i in 0..n {
+            if depth[i] == level {
+                let p: u64 = parent[i].to_u64()
+                out.x[i] = out.x[i] + out.x[p]
+                out.y[i] = out.y[i] + out.y[p]
+            }
+        }
+    }
+    for k in 0..out.bends.len() {
+        let b: Bend = out.bends[k]
+        if b.parent != NONE {
+            let p: u64 = b.parent.to_u64()
+            out.bends[k] = Bend { x: b.x + out.x[p] + o.pad, y: b.y + out.y[p] + o.pad + o.title, ..b }
+        }
+    }
+    out
+}
+
+fn home(parent: u32, n: u64) -> u64 { if parent == NONE { n } else { parent.to_u64() } }
+
+/// Lays out what is directly inside one group, from its top-left corner. Returns the size it took.
+fn arrange(nodes: Vec<u32>, edges: Vec<u32>, links: Vec<Link>, group: u32, o: LayoutOptions, mut out: Layout) -> (f64, f64) {
+    let m: u64 = nodes.len()
+    if m == 0 { return (0.0, 0.0) }
+    let sideways: bool = o.dir == RIGHT || o.dir == LEFT
+    let local: Vec<u32> = Vec.filled<u32>(out.w.len(), NONE)
+    for i in 0..m { local[nodes[i].to_u64()] = i.to_u32() }
+
+    // Which connected piece each node belongs to.
+    let up: Vec<u32> = []
+    for i in 0..m { up.push(i.to_u32()) }
+    for e in edges {
+        let a: u32 = root_of(mut up, local[links[e.to_u64()].s.to_u64()])
+        let b: u32 = root_of(mut up, local[links[e.to_u64()].t.to_u64()])
+        if a != b { if a < b { up[b.to_u64()] = a } else { up[a.to_u64()] = b } }
+    }
+    let piece_of: Vec<u32> = Vec.filled<u32>(m, NONE)
+    let members: Vec<Vec<u32>> = []
+    let owned: Vec<Vec<u32>> = []
+    for i in 0..m {
+        let r: u64 = root_of(mut up, i.to_u32()).to_u64()
+        if piece_of[r] == NONE {
+            piece_of[r] = members.len().to_u32()
+            members.push([])
+            owned.push([])
+        }
+        piece_of[i] = piece_of[r]
+        members[piece_of[r].to_u64()].push(nodes[i])
+    }
+    for e in edges { owned[piece_of[local[links[e.to_u64()].s.to_u64()].to_u64()].to_u64()].push(e) }
+
+    let pw: Vec<f64> = []
+    let ph: Vec<f64> = []
+    let first_bend: Vec<u64> = []
+    for k in 0..members.len() {
+        first_bend.push(out.bends.len())
+        let (a, l) = lay_piece(members[k], owned[k], links, group, o, mut out)
+        pw.push(if sideways { l } else { a })
+        ph.push(if sideways { a } else { l })
+    }
+    first_bend.push(out.bends.len())
+
+    // Pack the pieces in rows about as wide as they are high, the tallest first.
+    let area: f64 = 0.0
+    let widest: f64 = 0.0
+    let by_height: Vec<u32> = []
+    for k in 0..pw.len() {
+        area += (pw[k] + o.gap) * (ph[k] + o.gap)
+        widest = std.f64.max(widest, pw[k])
+        by_height.push(k.to_u32())
+    }
+    by_height.sort_by() { a, b =>
+        let ha: f64 = ph[a.to_u64()]
+        let hb: f64 = ph[b.to_u64()]
+        if ha > hb { Ordering.Less } else if ha < hb { Ordering.Greater } else { a.cmp(b) }
+    }
+    let limit: f64 = std.f64.max(widest, std.f64.sqrt(area * 1.6))
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let row: f64 = 0.0
+    let total: f64 = 0.0
+    for kk in by_height {
+        let k: u64 = kk.to_u64()
+        if x > 0.0 && x + pw[k] > limit {
+            x = 0.0
+            y += row + o.gap
+            row = 0.0
+        }
+        for v in members[k] {
+            out.x[v.to_u64()] = out.x[v.to_u64()] + x
+            out.y[v.to_u64()] = out.y[v.to_u64()] + y
+        }
+        for i in first_bend[k]..first_bend[k + 1] {
+            let b: Bend = out.bends[i]
+            out.bends[i] = Bend { x: b.x + x, y: b.y + y, ..b }
+        }
+        row = std.f64.max(row, ph[k])
+        x += pw[k] + o.gap
+        total = std.f64.max(total, x - o.gap)
+    }
+    (total, y + row)
+}
+
+fn root_of(mut up: Vec<u32>, i: u32) -> u32 {
+    let r: u32 = i
+    while up[r.to_u64()] != r {
+        up[r.to_u64()] = up[up[r.to_u64()].to_u64()]
+        r = up[r.to_u64()]
+    }
+    r
+}
+
+/// Lays out one connected piece. Returns its size across and along.
+fn lay_piece(nodes: Vec<u32>, edges: Vec<u32>, links: Vec<Link>, group: u32, o: LayoutOptions, mut out: Layout) -> (f64, f64) {
+    let m: u64 = nodes.len()
+    let sideways: bool = o.dir == RIGHT || o.dir == LEFT
+    let backwards: bool = o.dir == UP || o.dir == LEFT
+    let local: Vec<u32> = Vec.filled<u32>(out.w.len(), NONE)
+    let wide: Vec<f64> = []
+    let thick: Vec<f64> = []
+    for i in 0..m {
+        let v: u64 = nodes[i].to_u64()
+        local[v] = i.to_u32()
+        wide.push(if sideways { out.h[v] } else { out.w[v] })
+        thick.push(if sideways { out.w[v] } else { out.h[v] })
+    }
+    let from: Vec<u32> = []
+    let to: Vec<u32> = []
+    for e in edges {
+        from.push(local[links[e.to_u64()].s.to_u64()])
+        to.push(local[links[e.to_u64()].t.to_u64()])
+    }
+    let turned: Vec<bool> = turn_loops(m, from, to)
+    for k in 0..from.len() {
+        if turned[k] {
+            let t: u32 = from[k]
+            from[k] = to[k]
+            to[k] = t
+        }
+    }
+    let rank: Vec<u32> = ranks(m, from, to)
+    let count: u64 = 0
+    for r in rank { if r.to_u64() + 1 > count { count = r.to_u64() + 1 } }
+
+    // Room between ranks: more where an edge with a label sets off.
+    let room: Vec<f64> = Vec.filled<f64>(count, o.rank_gap)
+    let steps: Vec<Step> = []
+    let chain: Vec<Vec<u32>> = []
+    for k in 0..from.len() {
+        let l: Link = links[edges[k].to_u64()]
+        let r0: u64 = rank[from[k].to_u64()].to_u64()
+        let r1: u64 = rank[to[k].to_u64()].to_u64()
+        let deep: f64 = if sideways { l.label_w } else { l.label_h }
+        if deep > 0.0 {
+            let at: u64 = (r0 + r1 - 1) / 2
+            room[at] = std.f64.max(room[at], deep + o.rank_gap * 0.6)
+        }
+        let via: Vec<u32> = []
+        let last: u32 = from[k]
+        for r in r0 + 1..r1 {
+            let v: u32 = wide.len().to_u32()
+            wide.push(2.0)
+            thick.push(0.0)
+            rank.push(r.to_u32())
+            steps.push(Step { u: last, v, weight: if last == from[k] { 2.0 } else { 8.0 } })
+            via.push(v)
+            last = v
+        }
+        steps.push(Step { u: last, v: to[k], weight: if last == from[k] { 1.0 } else { 2.0 } })
+        chain.push(via)
+    }
+
+    let p: Piece = Piece.new(m, wide, thick, rank, steps, count)
+    p.untangle()
+    let size_across: f64 = p.straighten(o.gap)
+
+    let deep: Vec<f64> = Vec.filled<f64>(count, 0.0)
+    for i in 0..p.rank.len() { deep[p.rank[i].to_u64()] = std.f64.max(deep[p.rank[i].to_u64()], p.thick[i]) }
+    let top: Vec<f64> = []
+    let at: f64 = 0.0
+    for r in 0..count {
+        top.push(at)
+        at += deep[r] + (if r + 1 < count { room[r] } else { 0.0 })
+    }
+    for i in 0..p.rank.len() {
+        let r: u64 = p.rank[i].to_u64()
+        let c: f64 = top[r] + deep[r] / 2.0
+        p.along[i] = if backwards { at - c } else { c }
+    }
+    for i in 0..m {
+        let v: u64 = nodes[i].to_u64()
+        out.x[v] = (if sideways { p.along[i] } else { p.across[i] }) - out.w[v] / 2.0
+        out.y[v] = (if sideways { p.across[i] } else { p.along[i] }) - out.h[v] / 2.0
+    }
+    for k in 0..chain.len() {
+        let len: u64 = chain[k].len()
+        for q in 0..len {
+            // Two points, so that the edge runs straight past the whole rank.
+            let v: u64 = chain[k][if turned[k] { len - 1 - q } else { q }].to_u64()
+            let half: f64 = deep[p.rank[v].to_u64()] / 2.0
+            let first: f64 = if turned[k] != backwards { half } else { 0.0 - half }
+            for side in 0..2 {
+                let l: f64 = p.along[v] + (if side == 0 { first } else { 0.0 - first })
+                let c: f64 = p.across[v]
+                out.bends.push(Bend { edge: edges[k], parent: group, x: if sideways { l } else { c }, y: if sideways { c } else { l } })
+            }
+        }
+    }
+    (size_across, at)
+}
+
+/// Marks the edges to turn round so that none are left in a loop.
+fn turn_loops(m: u64, from: Vec<u32>, to: Vec<u32>) -> Vec<bool> {
+    let turned: Vec<bool> = Vec.filled<bool>(from.len(), false)
+    let (first, list) = by_node(m, from)
+    let inbound: Vec<u32> = Vec.filled<u32>(m, 0)
+    for t in to { inbound[t.to_u64()] = inbound[t.to_u64()] + 1 }
+    // 0 not seen, 1 on the way down, 2 finished.
+    let state: Vec<u32> = Vec.filled<u32>(m, 0)
+    let next: Vec<u32> = first.clone()
+    let stack: Vec<u32> = []
+    // Start where nothing leads in, so that edges are turned only inside real loops.
+    for pass in 0..2 {
+        for i in 0..m {
+            if state[i] == 0 && (pass == 1 || inbound[i] == 0) {
+                stack.push(i.to_u32())
+                state[i] = 1
+                while stack.len() > 0 {
+                    let v: u64 = stack[stack.len() - 1].to_u64()
+                    if next[v] < first[v + 1] {
+                        let e: u64 = list[next[v].to_u64()].to_u64()
+                        next[v] = next[v] + 1
+                        let t: u64 = to[e].to_u64()
+                        if state[t] == 0 {
+                            state[t] = 1
+                            stack.push(t.to_u32())
+                        } else if state[t] == 1 {
+                            turned[e] = true
+                        }
+                    } else {
+                        state[v] = 2
+                        stack.truncate(stack.len() - 1)
+                    }
+                }
+            }
+        }
+    }
+    turned
+}
+
+/// Edge numbers grouped by the node at one end: those of i are list[first[i]..first[i + 1]].
+fn by_node(m: u64, end: Vec<u32>) -> (Vec<u32>, Vec<u32>) {
+    let first: Vec<u32> = Vec.filled<u32>(m + 1, 0)
+    for v in end { first[v.to_u64() + 1] = first[v.to_u64() + 1] + 1 }
+    for i in 0..m { first[i + 1] = first[i + 1] + first[i] }
+    let fill: Vec<u32> = first.clone()
+    let list: Vec<u32> = Vec.filled<u32>(end.len(), 0)
+    for e in 0..end.len() {
+        let v: u64 = end[e].to_u64()
+        list[fill[v].to_u64()] = e.to_u32()
+        fill[v] = fill[v] + 1
+    }
+    (move first, move list)
+}
+
+/// The rank of each node: as early as its edges allow, then later again where that shortens them.
+fn ranks(m: u64, from: Vec<u32>, to: Vec<u32>) -> Vec<u32> {
+    let (first_out, outs) = by_node(m, from)
+    let (first_in, ins) = by_node(m, to)
+    let rank: Vec<u32> = Vec.filled<u32>(m, 0)
+    let waiting: Vec<u32> = []
+    let sorted: Vec<u32> = []
+    for i in 0..m {
+        waiting.push(first_in[i + 1] - first_in[i])
+        if waiting[i] == 0 { sorted.push(i.to_u32()) }
+    }
+    let k: u64 = 0
+    while k < sorted.len() {
+        let v: u64 = sorted[k].to_u64()
+        k += 1
+        for j in first_out[v]..first_out[v + 1] {
+            let t: u64 = to[outs[j.to_u64()].to_u64()].to_u64()
+            if rank[v] + 1 > rank[t] { rank[t] = rank[v] + 1 }
+            waiting[t] = waiting[t] - 1
+            if waiting[t] == 0 { sorted.push(t.to_u32()) }
+        }
+    }
+    // Slide nodes towards the side where they have more edges, for as long as something moves.
+    for _ in 0..8 {
+        let moved: bool = false
+        let q: u64 = sorted.len()
+        while q > 0 {
+            q -= 1
+            let v: u64 = sorted[q].to_u64()
+            let outward: u32 = first_out[v + 1] - first_out[v]
+            let inward: u32 = first_in[v + 1] - first_in[v]
+            if outward > inward {
+                let low: u32 = NONE
+                for j in first_out[v]..first_out[v + 1] {
+                    let t: u32 = rank[to[outs[j.to_u64()].to_u64()].to_u64()]
+                    if t < low { low = t }
+                }
+                if low - 1 > rank[v] {
+                    rank[v] = low - 1
+                    moved = true
+                }
+            }
+        }
+        for vv in sorted {
+            let v: u64 = vv.to_u64()
+            let outward: u32 = first_out[v + 1] - first_out[v]
+            let inward: u32 = first_in[v + 1] - first_in[v]
+            if inward > outward {
+                let high: u32 = 0
+                for j in first_in[v]..first_in[v + 1] {
+                    let s: u32 = rank[from[ins[j.to_u64()].to_u64()].to_u64()] + 1
+                    if s > high { high = s }
+                }
+                if high < rank[v] {
+                    rank[v] = high
+                    moved = true
+                }
+            }
+        }
+        if !moved { break }
+    }
+    let lowest: u32 = NONE
+    for r in rank { if r < lowest { lowest = r } }
+    for i in 0..m { rank[i] = rank[i] - lowest }
+    rank
+}
+
+fn Piece.new(m: u64, wide: Vec<f64>, thick: Vec<f64>, rank: Vec<u32>, steps: Vec<Step>, count: u64) -> Piece {
+    let n: u64 = wide.len()
+    let us: Vec<u32> = []
+    let vs: Vec<u32> = []
+    for s in steps {
+        us.push(s.u)
+        vs.push(s.v)
+    }
+    let (first_after, a) = by_node(n, us)
+    let (first_before, b) = by_node(n, vs)
+    let after: Vec<Step> = []
+    let before: Vec<Step> = []
+    for e in a { after.push(steps[e.to_u64()]) }
+    for e in b { before.push(steps[e.to_u64()]) }
+    let start: Vec<u32> = Vec.filled<u32>(count + 1, 0)
+    for r in rank { start[r.to_u64() + 1] = start[r.to_u64() + 1] + 1 }
+    for r in 0..count { start[r + 1] = start[r + 1] + start[r] }
+
+    // First order: walk down from each start in turn, so that what belongs together stands together.
+    let order: Vec<u32> = Vec.filled<u32>(n, 0)
+    let place: Vec<u32> = Vec.filled<u32>(n, NONE)
+    let fill: Vec<u32> = start.clone()
+    let stack: Vec<u32> = []
+    for pass in 0..2 {
+        for i in 0..n {
+            if place[i] == NONE && (pass == 1 || first_before[i] == first_before[i + 1]) {
+                stack.push(i.to_u32())
+                while stack.len() > 0 {
+                    let v: u64 = stack[stack.len() - 1].to_u64()
+                    stack.truncate(stack.len() - 1)
+                    if place[v] == NONE {
+                        let r: u64 = rank[v].to_u64()
+                        order[fill[r].to_u64()] = v.to_u32()
+                        place[v] = fill[r] - start[r]
+                        fill[r] = fill[r] + 1
+                        let j: u32 = first_after[v + 1]
+                        while j > first_after[v] {
+                            j -= 1
+                            stack.push(after[j.to_u64()].v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Piece {
+        m, wide: wide.clone(), thick: thick.clone(), rank: rank.clone(), steps: steps.clone(), start, order, place
+        first_before, before, first_after, after
+        across: Vec.filled<f64>(n, 0.0), along: Vec.filled<f64>(n, 0.0)
+    }
+}
+
+/// Reorders the ranks, down and up in turn, and keeps the order with the fewest crossings.
+fn Piece.untangle(mut p: Piece) {
+    let best: u64 = p.crossings()
+    let kept: Vec<u32> = p.order.clone()
+    let ranks: u64 = p.start.len() - 1
+    let stale: u32 = 0
+    let round: u32 = 0
+    while best > 0 && stale < 6 && round < 32 {
+        for k in 1..ranks {
+            let r: u64 = if round % 2 == 0 { k } else { ranks - 1 - k }
+            p.reorder(r, round % 2 == 0)
+        }
+        p.swap_neighbours()
+        let now: u64 = p.crossings()
+        if now < best {
+            best = now
+            kept = p.order.clone()
+            stale = 0
+        } else { stale += 1 }
+        round += 1
+    }
+    p.order = move kept
+    for r in 0..ranks { p.number(r) }
+}
+
+fn Piece.number(mut p: Piece, r: u64) {
+    for i in p.start[r]..p.start[r + 1] { p.place[p.order[i.to_u64()].to_u64()] = i - p.start[r] }
+}
+
+/// Sorts a rank by the middle of each node's neighbours in the rank before (or after).
+fn Piece.reorder(mut p: Piece, r: u64, down: bool) {
+    let a: u64 = p.start[r].to_u64()
+    let b: u64 = p.start[r + 1].to_u64()
+    let keys: Vec<f64> = []
+    let near: Vec<u32> = []
+    for i in a..b {
+        let v: u64 = p.order[i].to_u64()
+        near.clear()
+        if down {
+            for j in p.first_before[v]..p.first_before[v + 1] { near.push(p.place[p.before[j.to_u64()].u.to_u64()]) }
+        } else {
+            for j in p.first_after[v]..p.first_after[v + 1] { near.push(p.place[p.after[j.to_u64()].v.to_u64()]) }
+        }
+        keys.push(if near.len() == 0 { -1.0 } else { middle(mut near) })
+    }
+    // Nodes without neighbours there keep their places; the others are sorted around them.
+    let moving: Vec<u32> = []
+    for i in 0..b - a { if keys[i] >= 0.0 { moving.push(i.to_u32()) } }
+    let slots: Vec<u32> = moving.clone()
+    moving.sort_by() { x, y =>
+        let kx: f64 = keys[x.to_u64()]
+        let ky: f64 = keys[y.to_u64()]
+        if kx < ky { Ordering.Less } else if kx > ky { Ordering.Greater } else { x.cmp(y) }
+    }
+    let old: Vec<u32> = []
+    for i in a..b { old.push(p.order[i]) }
+    for k in 0..slots.len() { p.order[a + slots[k].to_u64()] = old[moving[k].to_u64()] }
+    p.number(r)
+}
+
+/// The median, leaning towards the side where the neighbours stand closer together.
+fn middle(mut near: Vec<u32>) -> f64 {
+    let n: u64 = near.len()
+    near.sort_by() { a, b => a.cmp(b) }
+    if n % 2 == 1 { return near[n / 2].to_f64() }
+    let lo: f64 = near[n / 2 - 1].to_f64()
+    let hi: f64 = near[n / 2].to_f64()
+    if n == 2 { return (lo + hi) / 2.0 }
+    let left: f64 = lo - near[0].to_f64()
+    let right: f64 = near[n - 1].to_f64() - hi
+    if left + right == 0.0 { (lo + hi) / 2.0 } else { (lo * right + hi * left) / (left + right) }
+}
+
+/// Swaps neighbours wherever that removes crossings.
+fn Piece.swap_neighbours(mut p: Piece) {
+    let ranks: u64 = p.start.len() - 1
+    for _ in 0..4 {
+        let better: bool = false
+        for r in 0..ranks {
+            let i: u64 = p.start[r].to_u64()
+            while i + 1 < p.start[r + 1].to_u64() {
+                let a: u64 = p.order[i].to_u64()
+                let b: u64 = p.order[i + 1].to_u64()
+                let (keep, swap) = p.pair(a, b)
+                if swap < keep {
+                    p.order[i] = b.to_u32()
+                    p.order[i + 1] = a.to_u32()
+                    let t: u32 = p.place[a]
+                    p.place[a] = p.place[b]
+                    p.place[b] = t
+                    better = true
+                }
+                i += 1
+            }
+        }
+        if !better { return }
+    }
+}
+
+/// Crossings between the edges of two neighbours: as they stand, and swapped.
+fn Piece.pair(p: Piece, a: u64, b: u64) -> (u64, u64) {
+    let keep: u64 = 0
+    let swap: u64 = 0
+    for i in p.first_before[a]..p.first_before[a + 1] {
+        let x: u32 = p.place[p.before[i.to_u64()].u.to_u64()]
+        for j in p.first_before[b]..p.first_before[b + 1] {
+            let y: u32 = p.place[p.before[j.to_u64()].u.to_u64()]
+            if x > y { keep += 1 } else if x < y { swap += 1 }
+        }
+    }
+    for i in p.first_after[a]..p.first_after[a + 1] {
+        let x: u32 = p.place[p.after[i.to_u64()].v.to_u64()]
+        for j in p.first_after[b]..p.first_after[b + 1] {
+            let y: u32 = p.place[p.after[j.to_u64()].v.to_u64()]
+            if x > y { keep += 1 } else if x < y { swap += 1 }
+        }
+    }
+    (keep, swap)
+}
+
+/// Counts crossings, rank by rank, with a tree of running totals.
+fn Piece.crossings(p: Piece) -> u64 {
+    let total: u64 = 0
+    let ends: Vec<u32> = []
+    for r in 0..p.start.len() - 2 {
+        let size: u64 = (p.start[r + 2] - p.start[r + 1]).to_u64()
+        let sums: Vec<u32> = Vec.filled<u32>(size + 1, 0)
+        let seen: u64 = 0
+        for i in p.start[r]..p.start[r + 1] {
+            let v: u64 = p.order[i.to_u64()].to_u64()
+            ends.clear()
+            for j in p.first_after[v]..p.first_after[v + 1] { ends.push(p.place[p.after[j.to_u64()].v.to_u64()]) }
+            for e in ends {
+                // Edges before this one that end further along cross it.
+                let k: u64 = e.to_u64() + 1
+                let upto: u64 = 0
+                while k > 0 {
+                    upto += sums[k].to_u64()
+                    k -= low_bit(k)
+                }
+                total += seen - upto
+            }
+            for e in ends {
+                let k: u64 = e.to_u64() + 1
+                while k <= size {
+                    sums[k] = sums[k] + 1
+                    k += low_bit(k)
+                }
+                seen += 1
+            }
+        }
+    }
+    total
+}
+
+/// The lowest set bit of a number above zero.
+fn low_bit(k: u64) -> u64 { k & ((k - 1) ^ 0xffff_ffff_ffff_ffff) }
+
+/// Moves each rank to where its edges pull it, without letting nodes touch. Returns the width.
+fn Piece.straighten(mut p: Piece, gap: f64) -> f64 {
+    let ranks: u64 = p.start.len() - 1
+    for r in 0..ranks {
+        let x: f64 = 0.0
+        for i in p.start[r]..p.start[r + 1] {
+            let v: u64 = p.order[i.to_u64()].to_u64()
+            p.across[v] = x + p.wide[v] / 2.0
+            x += p.wide[v] + gap
+        }
+        for i in p.start[r]..p.start[r + 1] { p.across[p.order[i.to_u64()].to_u64()] = p.across[p.order[i.to_u64()].to_u64()] - x / 2.0 }
+    }
+    for round in 0..14 {
+        for k in 1..ranks { p.pull(k, true, round >= 10, gap) }
+        for k in 1..ranks { p.pull(ranks - 1 - k, false, round >= 10, gap) }
+    }
+    let lo: f64 = std.f64.INFINITY
+    let hi: f64 = std.f64.NEG_INFINITY
+    for i in 0..p.across.len() {
+        lo = std.f64.min(lo, p.across[i] - p.wide[i] / 2.0)
+        hi = std.f64.max(hi, p.across[i] + p.wide[i] / 2.0)
+    }
+    for i in 0..p.across.len() { p.across[i] = p.across[i] - lo }
+    hi - lo
+}
+
+/// Finds the best positions for one rank exactly: the sum of squared distances from where each node
+/// wants to be, with the order and the gaps fixed. Nodes that push each other move as one block.
+fn Piece.pull(mut p: Piece, r: u64, down: bool, both: bool, gap: f64) {
+    let a: u64 = p.start[r].to_u64()
+    let b: u64 = p.start[r + 1].to_u64()
+    let shift: Vec<f64> = []
+    let block_sum: Vec<f64> = []
+    let block_weight: Vec<f64> = []
+    let block_from: Vec<u64> = []
+    let s: f64 = 0.0
+    for i in a..b {
+        let v: u64 = p.order[i].to_u64()
+        if i > a {
+            let u: u64 = p.order[i - 1].to_u64()
+            // Stand-ins may run closer together than boxes.
+            let g: f64 = if u >= p.m && v >= p.m { gap * 0.35 } else if u >= p.m || v >= p.m { gap * 0.6 } else { gap }
+            s += (p.wide[u] + p.wide[v]) / 2.0 + g
+        }
+        shift.push(s)
+        let sum: f64 = 0.0
+        let weight: f64 = 0.0
+        if down || both {
+            for j in p.first_before[v]..p.first_before[v + 1] {
+                let e: Step = p.before[j.to_u64()]
+                sum += p.across[e.u.to_u64()] * e.weight
+                weight += e.weight
+            }
+        }
+        if !down || both {
+            for j in p.first_after[v]..p.first_after[v + 1] {
+                let e: Step = p.after[j.to_u64()]
+                sum += p.across[e.v.to_u64()] * e.weight
+                weight += e.weight
+            }
+        }
+        if weight == 0.0 {
+            weight = 0.05
+            sum = p.across[v] * weight
+        }
+        block_sum.push(sum - s * weight)
+        block_weight.push(weight)
+        block_from.push(i - a)
+        while block_sum.len() >= 2 {
+            let k: u64 = block_sum.len() - 1
+            if block_sum[k - 1] / block_weight[k - 1] <= block_sum[k] / block_weight[k] { break }
+            block_sum[k - 1] = block_sum[k - 1] + block_sum[k]
+            block_weight[k - 1] = block_weight[k - 1] + block_weight[k]
+            block_sum.truncate(k)
+            block_weight.truncate(k)
+            block_from.truncate(k)
+        }
+    }
+    for k in 0..block_sum.len() {
+        let x: f64 = block_sum[k] / block_weight[k]
+        let end: u64 = if k + 1 < block_from.len() { block_from[k + 1] } else { b - a }
+        for i in block_from[k]..end { p.across[p.order[a + i].to_u64()] = x + shift[i] }
+    }
+}

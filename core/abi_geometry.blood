@@ -79,3 +79,39 @@ pub fn abi_inside(h: u64, x: f64, y: f64, w: f64, ht: f64, tx: f64, ty: f64, zoo
     std.hot.box_put<Flow>(h, move f)
     n
 }
+
+/// Automatic layout, without a flow. Node rows: width, height, parent (0xffffffff for none). Edge rows:
+/// source, target, label width, label height. `s`: direction (0 down, 1 right, 2 up, 3 left), gap,
+/// rank gap, group padding, group title height. Writes x, y, width, height per node in absolute
+/// coordinates, then edge, x, y per bend. Returns the number of bends, or 0xffffffff if `out` is too
+/// small for them; it needs 6 numbers per rank that an edge passes.
+@export("bf_layout")
+pub fn abi_layout(nodes: [f64], edges: [f64], s: [f64], mut out: [f64]) -> u32 {
+    let w: Vec<f64> = []
+    let h: Vec<f64> = []
+    let parent: Vec<u32> = []
+    let n: u64 = nodes.len() / 3
+    for i in 0..n {
+        w.push(nodes[i * 3])
+        h.push(nodes[i * 3 + 1])
+        parent.push(nodes[i * 3 + 2].to_u32())
+    }
+    let links: Vec<Link> = []
+    for i in 0..edges.len() / 4 {
+        links.push(Link { s: edges[i * 4].to_u32(), t: edges[i * 4 + 1].to_u32(), label_w: edges[i * 4 + 2], label_h: edges[i * 4 + 3] })
+    }
+    let l: Layout = layout(w, h, parent, links, LayoutOptions { dir: s[0].to_u32(), gap: s[1], rank_gap: s[2], pad: s[3], title: s[4] })
+    for i in 0..n {
+        out[i * 4] = l.x[i]
+        out[i * 4 + 1] = l.y[i]
+        out[i * 4 + 2] = l.w[i]
+        out[i * 4 + 3] = l.h[i]
+    }
+    if out.len() < n * 4 + l.bends.len() * 3 { return NONE }
+    for k in 0..l.bends.len() {
+        out[n * 4 + k * 3] = l.bends[k].edge.to_f64()
+        out[n * 4 + k * 3 + 1] = l.bends[k].x
+        out[n * 4 + k * 3 + 2] = l.bends[k].y
+    }
+    l.bends.len().to_u32()
+}
