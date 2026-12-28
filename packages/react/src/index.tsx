@@ -11,9 +11,10 @@ import { createPortal } from 'react-dom';
 export * from '@blood-flow/core';
 if (typeof window !== 'undefined') preload();
 
-export interface NodeProps<D = any> {
+/** Props of a node component. Takes the type of the node, or of its data. */
+export interface NodeProps<T = any> {
   id: string;
-  data: D;
+  data: T extends { position: unknown; data: infer D } ? D : T;
   type: string;
   selected: boolean;
   dragging: boolean;
@@ -33,9 +34,10 @@ export interface NodeProps<D = any> {
 }
 export type NodeTypes = Record<string, ComponentType<any>>;
 
-export interface BloodFlowProps extends FlowOptions {
-  nodes: FlowNode[];
-  edges: FlowEdge[];
+type RootProps = Omit<HTMLAttributes<HTMLDivElement>, keyof FlowOptions | 'onClick' | 'onKeyDown' | 'style' | 'className' | 'children'>;
+export interface BloodFlowProps extends FlowOptions, RootProps {
+  nodes?: FlowNode[];
+  edges?: FlowEdge[];
   nodeTypes?: NodeTypes;
   onInit?: (flow: Flow) => void;
   className?: string;
@@ -147,7 +149,17 @@ const Nodes = memo(function Nodes({ flow, types }: { flow: Flow; types?: NodeTyp
   return createPortal(mounted.map((item) => <NodeView key={item.node.id} flow={flow} item={item} types={types} />), flow.nodesEl);
 });
 
-export function BloodFlow({ nodes, edges, nodeTypes, onInit, className = '', style, children, ref, ...options }: BloodFlowProps) {
+/** Shows its children in the coordinates of the flow, over the nodes. */
+export function ViewportPortal({ children }: { children?: ReactNode }) {
+  const flow = useFlow();
+  return flow && createPortal(children, flow.portalEl);
+}
+
+/** Events of the flow itself. Any other `on…` prop is a DOM event of the root element. */
+const FLOW_EVENTS = /^on(Nodes?|Edges?|Pane|Selection|Move|Connect|Viewport|BeforeDelete|Delete)/;
+const NOTHING: never[] = [];
+
+export function BloodFlow({ nodes = NOTHING, edges = NOTHING, nodeTypes, onInit, className = '', style, children, ref, ...options }: BloodFlowProps) {
   const root = useRef<HTMLDivElement>(null);
   const latest = useRef({ options, onInit });
   const [flow, setFlow] = useState<Flow | null>(null);
@@ -176,9 +188,10 @@ export function BloodFlow({ nodes, edges, nodeTypes, onInit, className = '', sty
   useLayoutEffect(() => { flow?.setNodes(nodes); }, [flow, nodes]);
   useLayoutEffect(() => { flow?.setEdges(edges); }, [flow, edges]);
 
+  const rest = Object.fromEntries(Object.entries(options).filter(([k]) => /^(on[A-Z]|aria-|data-|id$|role$|tabIndex$|title$)/.test(k) && !FLOW_EVENTS.test(k)));
   // Clicks and keys arrive through React, so that `stopPropagation` inside a node works as usual.
   return (
-    <div ref={root} className={`react-flow ${className}`} style={style} onClick={(ev) => flow?.click(ev.nativeEvent)} onKeyDown={(ev) => flow?.keydown(ev.nativeEvent)}>
+    <div {...rest} ref={root} className={`react-flow ${className}`} style={style} onClick={(ev) => flow?.click(ev.nativeEvent)} onKeyDown={(ev) => flow?.keydown(ev.nativeEvent)}>
       <FlowContext value={flow}>
         {flow && <Nodes flow={flow} types={nodeTypes} />}
         {children}
@@ -187,3 +200,6 @@ export function BloodFlow({ nodes, edges, nodeTypes, onInit, className = '', sty
   );
 }
 export type { EdgeChangeset, NodeChangeset };
+// React Flow's names, so that switching can be a change of import.
+export { BloodFlow as ReactFlow };
+export type { FlowEdge as Edge, FlowNode as Node, BloodFlowProps as ReactFlowProps };

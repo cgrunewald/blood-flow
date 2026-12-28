@@ -1,6 +1,6 @@
 /** Draws the edges that the GPU doesn't: every edge without WebGPU, and stepped, dashed or labelled ones with it. */
 import { bezierPath, type Ends, type PathResult, type Side, smoothStepPath, straightPath } from './paths';
-import type { FlowEdge } from './types';
+import type { EdgeMarker, FlowEdge } from './types';
 import type { Exports, Scratch } from './wasm';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -19,12 +19,32 @@ export function edgePath(e: Exports, s: Scratch, type: string | undefined, ends:
   return bezierPath(e, s, ends);
 }
 
-interface Item { svg: SVGSVGElement; group: SVGGElement; path: SVGPathElement; hit: SVGPathElement; text?: SVGTextElement; edge?: FlowEdge; key: string }
+export const MARKER_COLOR = '#b1b1b7';
+let flows = 0;
+
+/** Applies a React style object. It uses the names of `CSSStyleDeclaration`; bare numbers are pixels where that matters. */
+function dress(el: SVGElement, style: Record<string, any> = {}) {
+  for (const [name, value] of Object.entries(style)) (el.style as any)[name] = typeof value === 'number' && PIXELS.has(name) ? `${value}px` : String(value);
+}
+const PIXELS = new Set(['fontSize', 'letterSpacing', 'wordSpacing']);
+
+interface Item { svg: SVGSVGElement; group: SVGGElement; path: SVGPathElement; hit: SVGPathElement; label?: { el: SVGGElement; width: number; height: number }; edge?: FlowEdge; key: string }
 
 export class SvgEdges {
   /** Each edge has its own svg element, so that it can be stacked between nodes. */
   readonly root = Object.assign(document.createElement('div'), { className: 'react-flow__edges' });
   private items = new Map<string, Item>();
+  private markers = new Map<string, SVGMarkerElement>();
+  private defs = svg('defs');
+  private flow = ++flows;
+  markerColor = MARKER_COLOR;
+
+  constructor() {
+    const holder = svg('svg', 'react-flow__marker');
+    holder.setAttribute('aria-hidden', 'true');
+    holder.append(this.defs);
+    this.root.append(holder);
+  }
 
   get empty() { return this.items.size === 0; }
 
@@ -52,8 +72,8 @@ export class SvgEdges {
       item.svg.style.zIndex = String(at.z);
       item.path.setAttribute('d', d);
       item.hit.setAttribute('d', d);
-      item.text?.setAttribute('x', String(x));
-      item.text?.setAttribute('y', String(y));
+      const l = item.label;
+      l?.el.setAttribute('transform', `translate(${x - l.width / 2} ${y - l.height / 2})`);
     });
     for (const [id, item] of this.items) {
       if (seen.has(id)) continue;
@@ -62,18 +82,58 @@ export class SvgEdges {
     }
   }
 
+  /** Returns a reference to the marker, making it first if this flow has none like it. */
+  private marker(m: EdgeMarker | string): string {
+    if (typeof m === 'string') return `url('#${m}')`;
+    const color = m.color ?? this.markerColor;
+    const key = JSON.stringify([m.type, color, m.width, m.height, m.markerUnits, m.orient, m.strokeWidth]);
+    let el = this.markers.get(key);
+    if (!el) {
+      el = svg('marker', 'react-flow__arrowhead');
+      el.id = `blood-flow-${this.flow}-${this.markers.size}`;
+      const attributes = { markerWidth: m.width ?? 12.5, markerHeight: m.height ?? 12.5, viewBox: '-10 -10 20 20', markerUnits: m.markerUnits ?? 'strokeWidth', orient: m.orient ?? 'auto-start-reverse', refX: 0, refY: 0 };
+      for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, String(value));
+      const line = svg('polyline', m.type);
+      const closed = m.type === 'arrowclosed';
+      for (const [name, value] of Object.entries({ 'stroke-linecap': 'round', 'stroke-linejoin': 'round', points: `-5,-4 0,0 -5,4${closed ? ' -5,-4' : ''}` })) line.setAttribute(name, value);
+      Object.assign(line.style, { stroke: color, fill: closed ? color : 'none', strokeWidth: String(m.strokeWidth ?? 1) });
+      el.append(line);
+      this.defs.append(el);
+      this.markers.set(key, el);
+    }
+    return `url('#${el.id}')`;
+  }
+
   private restyle(item: Item, edge: FlowEdge) {
     item.edge = edge;
     item.key = '';
     item.group.setAttribute('class', `react-flow__edge ${edge.className ?? ''}${edge.animated ? ' animated' : ''}${edge.selected ? ' selected' : ''}${edge.selectable === false ? '' : ' selectable'}`);
     item.path.removeAttribute('style');
-    // React's style objects and `CSSStyleDeclaration` use the same names. Bare numbers are fine for strokes.
-    for (const [name, value] of Object.entries(edge.style ?? {})) (item.path.style as any)[name] = String(value);
-    item.text?.remove();
-    item.text = undefined;
-    if (edge.label === undefined) return;
-    item.text = svg('text', 'react-flow__edge-text');
-    item.text.textContent = String(edge.label);
-    item.group.append(item.text);
+    dress(item.path, edge.style);
+    for (const name of ['markerStart', 'markerEnd'] as const) {
+      const attribute = name === 'markerStart' ? 'marker-start' : 'marker-end';
+      if (edge[name]) item.path.setAttribute(attribute, this.marker(edge[name]));
+      else item.path.removeAttribute(attribute);
+    }
+    item.label?.el.remove();
+    item.label = undefined;
+    if (!edge.label) return;
+    const el = svg('g', 'react-flow__edge-textwrapper');
+    const text = svg('text', 'react-flow__edge-text');
+    text.setAttribute('dy', '0.3em');
+    text.textContent = String(edge.label);
+    dress(text, edge.labelStyle);
+    el.append(text);
+    item.group.append(el);
+    const { width, height } = text.getBBox();
+    text.setAttribute('y', String(height / 2));
+    item.label = { el, width, height };
+    if (edge.labelShowBg === false) return;
+    const box = svg('rect', 'react-flow__edge-textbg');
+    const [px, py] = edge.labelBgPadding ?? [2, 4];
+    const round = edge.labelBgBorderRadius ?? 2;
+    for (const [name, value] of Object.entries({ x: -px, y: -py, width: width + 2 * px, height: height + 2 * py, rx: round, ry: round })) box.setAttribute(name, String(value));
+    dress(box, edge.labelBgStyle);
+    el.prepend(box);
   }
 }

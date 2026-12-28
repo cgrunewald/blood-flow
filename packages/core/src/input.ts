@@ -143,17 +143,17 @@ export class Input {
     const end = (e: PointerEvent) => {
       f.pane.classList.remove('dragging');
       if (!started) return;
-      f.options.onMoveEnd?.(e, f.getViewport());
+      f.options.onMoveEnd?.(e, f.wanted);
       const p = this.point(e, bounds);
       if (Math.hypot(p.x - from.x, p.y - from.y) > (f.options.paneClickDistance ?? 1)) this.preventClick();
     };
     return {
       move: (e) => {
         const p = this.point(e, bounds);
-        if (!started) f.options.onMoveStart?.(e, f.getViewport());
+        if (!started) f.options.onMoveStart?.(e, f.wanted);
         started = true;
         f.e.bf_pan_to(f.h, p.x, p.y, f.width, f.height);
-        if (f.viewChanged()) f.options.onMove?.(e, f.getViewport());
+        if (f.viewChanged()) f.options.onMove?.(e, f.wanted);
       },
       end, cancel: end,
     };
@@ -168,8 +168,8 @@ export class Input {
       return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 };
     };
     let last = read();
-    const done = (e: PointerEvent) => f.options.onMoveEnd?.(e, f.getViewport());
-    f.options.onMoveStart?.(null, f.getViewport());
+    const done = (e: PointerEvent) => f.options.onMoveEnd?.(e, f.wanted);
+    f.options.onMoveStart?.(null, f.wanted);
     return {
       move: (e) => {
         if (this.pointers.size !== 2) return;
@@ -177,7 +177,7 @@ export class Input {
         f.e.bf_pan_by(f.h, now.x - last.x, now.y - last.y, f.width, f.height);
         f.e.bf_zoom_by(f.h, now.x, now.y, Math.log2(now.d / last.d), f.width, f.height);
         last = now;
-        if (f.viewChanged()) f.options.onMove?.(e, f.getViewport());
+        if (f.viewChanged()) f.options.onMove?.(e, f.wanted);
       },
       end: done, cancel: done,
     };
@@ -215,7 +215,7 @@ export class Input {
         if (o.autoPanOnNodeDrag === false || gone()) return;
         const q = this.point(last, bounds);
         const r = f.e.bf_drag_auto_pan(f.h, q.x, q.y, f.width, f.height, f.options.autoPanSpeed ?? 15);
-        if (r && f.viewChanged()) f.options.onMove?.(null, f.getViewport());
+        if (r && f.viewChanged()) f.options.onMove?.(null, f.wanted);
         if (r & 2) publish(true);
       });
     };
@@ -557,10 +557,10 @@ export class Input {
       const [dx, dy] = ev.shiftKey && !isMac() ? [ev.deltaY, 0] : [ev.deltaX, ev.deltaY];
       f.e.bf_pan_by(f.h, -dx * k, -dy * k, f.width, f.height);
     }
-    if (!this.wheelEnd) o.onMoveStart?.(ev, f.getViewport());
-    if (f.viewChanged()) o.onMove?.(ev, f.getViewport());
+    if (!this.wheelEnd) o.onMoveStart?.(ev, f.wanted);
+    if (f.viewChanged()) o.onMove?.(ev, f.wanted);
     clearTimeout(this.wheelEnd);
-    this.wheelEnd = window.setTimeout(() => { this.wheelEnd = 0; f.options.onMoveEnd?.(ev, f.getViewport()); }, 150);
+    this.wheelEnd = window.setTimeout(() => { this.wheelEnd = 0; f.options.onMoveEnd?.(ev, f.wanted); }, 150);
   };
 
   private doubleClick = (ev: MouseEvent) => {

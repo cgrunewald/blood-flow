@@ -2,8 +2,8 @@ import { type Changeset, EdgeChangeset, NodeChangeset } from './changes';
 import { EdgeRenderer } from './gpu';
 import { Input } from './input';
 import type { Ends } from './paths';
-import { SIDES, SvgEdges, svg } from './svg';
-import type { EdgeChange, FitViewOptions, FlowEdge, FlowNode, FlowOptions, NodeChange, Viewport, XY } from './types';
+import { MARKER_COLOR, SIDES, SvgEdges, svg } from './svg';
+import type { EdgeChange, EdgeMarker, FitViewOptions, FlowEdge, FlowNode, FlowOptions, NodeChange, PaddingValue, Viewport, XY } from './types';
 import { type Exports, loadCore, Scratch } from './wasm';
 
 export * from './changes';
@@ -13,6 +13,8 @@ export { createHandle, nodeClass, renderNodes } from './dom';
 
 /** Nodes this many pixels outside the pane stay mounted, so short pans change no DOM. */
 const MOUNT_MARGIN = 200;
+/** Up to this many nodes, all of them stay mounted unless `onlyRenderVisibleElements` says otherwise. */
+const KEEP_MOUNTED = 500;
 export const NONE = 0xffffffff;
 const NODE_ROW = 15;
 const EDGE_ROW = 9;
@@ -38,6 +40,8 @@ export class Flow {
   readonly pane = document.createElement('div');
   readonly viewportEl = document.createElement('div');
   readonly nodesEl = document.createElement('div');
+  /** Elements in here move and zoom with the nodes, and lie over them. */
+  readonly portalEl = document.createElement('div');
   readonly overlay = svg('svg', 'react-flow__connectionline');
   options: FlowOptions;
 
@@ -71,6 +75,9 @@ export class Flow {
   private anySelected = false;
   private svgStale = true;
   private view: Viewport = { x: 0, y: 0, zoom: 1 };
+  /** @internal The view in the core. Ahead of `view` while an app with its own `viewport` decides. */
+  wanted = this.view;
+  private given?: Viewport;
   private shownZoom = 1;
   /** @internal */ width = 0;
   /** @internal */ height = 0;
@@ -79,7 +86,7 @@ export class Flow {
   private fitPending: boolean;
   private mounted: readonly Mounted[] = [];
   private mountedSlots: number[] = [];
-  private mountedView?: Viewport & { w: number; h: number };
+  private mountedView?: Viewport & { w: number; h: number; all: boolean };
   private listeners = new Set<() => void>();
   private viewListeners = new Set<() => void>();
   private abort = new AbortController();
@@ -89,7 +96,7 @@ export class Flow {
   private destroyed = false;
   private optionKey = '';
   private nodeOptionKey = '';
-  private colors = { edge: [0, 0, 0, 1], selected: [0, 0, 0, 1] };
+  private colors = { edge: [0, 0, 0, 1], selected: [0, 0, 0, 1], marker: [0, 0, 0, 1] };
 
   static async create(container: HTMLElement, options: FlowOptions & { wasmUrl?: string | URL } = {}): Promise<Flow> {
     return new Flow(await loadCore(options.wasmUrl ?? wasmUrl), container, options);
@@ -107,7 +114,8 @@ export class Flow {
     this.pane.className = 'react-flow__pane';
     this.viewportEl.className = 'react-flow__viewport';
     this.nodesEl.className = 'react-flow__nodes';
-    this.viewportEl.append(this.svgEdges.root, this.nodesEl, this.overlay);
+    this.portalEl.className = 'react-flow__viewport-portal';
+    this.viewportEl.append(this.svgEdges.root, this.nodesEl, this.overlay, this.portalEl);
     this.surface.append(this.pane, this.canvas, this.viewportEl);
     container.prepend(this.surface);
 
@@ -121,7 +129,7 @@ export class Flow {
     });
     this.paneObserver.observe(container);
     this.setOptions(options);
-    if (options.defaultViewport) this.setViewport(options.defaultViewport);
+    if (options.defaultViewport && !options.viewport) this.setViewport(options.defaultViewport);
     this.input = new Input(this, this.abort.signal);
     void this.startGpu();
   }
@@ -139,11 +147,12 @@ export class Flow {
   /** Replaces the options. Cheap when nothing but callbacks changed. */
   setOptions(o: FlowOptions) {
     this.options = o;
+    const { viewport } = o;
     const far = [[-Infinity, -Infinity], [Infinity, Infinity]];
     const [n, v] = [o.nodeExtent ?? far, o.translateExtent ?? far];
     const settings = [o.snapToGrid ? 1 : 0, ...(o.snapGrid ?? [15, 15]), o.elevateNodesOnSelect === false ? 0 : 1, o.connectionMode === 'loose' ? 1 : 0,
       o.minZoom ?? 0.5, o.maxZoom ?? 2, ...n[0], ...n[1], ...v[0], ...v[1], o.elevateEdgesOnSelect === false ? 0 : 1];
-    const key = [...settings, o.edgeColor, o.selectedEdgeColor, o.edgeWidth, o.panOnDrag].join();
+    const key = [...settings, o.edgeColor, o.selectedEdgeColor, o.edgeWidth, o.defaultMarkerColor, o.panOnDrag].join();
     const nodeKey = [o.nodesDraggable, o.elementsSelectable, o.nodeOrigin].join();
     if (key !== this.optionKey) {
       this.optionKey = key;
@@ -152,6 +161,9 @@ export class Flow {
       this.pane.classList.toggle('draggable', o.panOnDrag === undefined || o.panOnDrag === true || (Array.isArray(o.panOnDrag) && o.panOnDrag.includes(0)));
       const css = getComputedStyle(this.container);
       this.colors.edge = rgba(o.edgeColor ?? (css.getPropertyValue('--xy-edge-stroke') || '#b1b1b7'));
+      const marker = o.defaultMarkerColor ?? MARKER_COLOR;
+      this.colors.marker = rgba(marker);
+      this.svgEdges.markerColor = marker;
       this.colors.selected = rgba(o.selectedEdgeColor ?? (css.getPropertyValue('--xy-edge-stroke-selected') || '#555'));
       this.syncMoved();
       this.staleEdges = 'all';
@@ -162,6 +174,13 @@ export class Flow {
       this.nodeOptionKey = nodeKey;
       if (this.nodes.length) this.replaceNodes(this.nodes);
     }
+    if (viewport && viewport !== this.given) {
+      cancelAnimationFrame(this.animation);
+      this.e.bf_set_view(this.h, viewport.x, viewport.y, viewport.zoom, this.width, this.height);
+      this.wanted = viewport;
+      this.show(viewport);
+    }
+    this.given = viewport;
   }
 
   // ── Nodes ───────────────────────────────────────────────────────────────────────────────────
@@ -413,14 +432,15 @@ export class Flow {
   private updateMounted(changed?: Set<number>) {
     const v = this.view;
     const m = this.mountedView;
-    const covered = m && m.zoom === v.zoom && m.w === this.width && m.h === this.height
-      && Math.abs(m.x - v.x) < MOUNT_MARGIN && Math.abs(m.y - v.y) < MOUNT_MARGIN;
+    const all = !(this.options.onlyRenderVisibleElements ?? this.nodes.length > KEEP_MOUNTED);
+    const covered = m && m.all === all && (all || m.zoom === v.zoom && m.w === this.width && m.h === this.height
+      && Math.abs(m.x - v.x) < MOUNT_MARGIN && Math.abs(m.y - v.y) < MOUNT_MARGIN);
     if (covered && !changed?.size && !this.moved.size) return;
     let slots = this.mountedSlots;
     if (!covered) {
-      this.mountedView = { ...v, w: this.width, h: this.height };
+      this.mountedView = { ...v, w: this.width, h: this.height, all };
       const n = this.nodes.length;
-      const count = this.e.bf_visible(this.h, this.width, this.height, MOUNT_MARGIN, this.scratch.ptr, this.scratch.u32(n).length) >>> 0;
+      const count = this.e.bf_visible(this.h, this.width, this.height, all ? 1e12 : MOUNT_MARGIN, this.scratch.ptr, this.scratch.u32(n).length) >>> 0;
       slots = Array.from(this.scratch.u32(n).subarray(0, count));
       // Removing a grabbed element would end its touch gesture.
       const held = this.slots.get(this.input?.held ?? '');
@@ -455,14 +475,21 @@ export class Flow {
     this.edges = edges;
     this.live = edges.filter((e) => this.slots.has(e.source) && this.slots.has(e.target));
     this.anyHostDrawn = false;
+    let heads = 0;
+    this.gpuEdges = false;
     const selectable = this.options.elementsSelectable ?? true;
     const rows = this.scratch.u32(this.live.length * EDGE_ROW);
     this.live.forEach((e, i) => {
       const o = i * EDGE_ROW;
       const kind = KINDS[e.type ?? 'default'] ?? 0;
       const s = e.style;
-      const host = kind > 1 || KINDS[e.type ?? 'default'] === undefined || e.animated || e.label !== undefined || e.className || (s && Object.keys(s).some((k) => !GPU_STYLES.has(k)));
+      const [start, end] = [headBits(e.markerStart, s?.stroke), headBits(e.markerEnd, s?.stroke)];
+      const mixed = start && end && (start ^ end) & OWN_COLOR;
+      const head = start < 0 || end < 0 || mixed ? 0 : ((start & 3) << 12) | ((end & 3) << 14) | ((start | end) & OWN_COLOR);
+      heads |= head;
+      const host = start < 0 || end < 0 || mixed || kind > 1 || KINDS[e.type ?? 'default'] === undefined || e.animated || e.label !== undefined || e.className || (s && Object.keys(s).some((k) => !GPU_STYLES.has(k)));
       if (host || e.selected || e.zIndex || this.getNode(e.source)!.parentId || this.getNode(e.target)!.parentId) this.anyHostDrawn = true;
+      else this.gpuEdges = true;
       rows[o] = this.slots.get(e.source)!;
       rows[o + 1] = this.slots.get(e.target)!;
       rows[o + 2] = this.handleId(e.sourceHandle);
@@ -470,10 +497,12 @@ export class Flow {
       rows[o + 4] = kind;
       rows[o + 5] = (e.selected ? SELECTED : 0) | (e.selectable ?? selectable ? SELECTABLE : 0) | (e.hidden ? HIDDEN : 0) | (host ? HOST_DRAWN : 0);
       rows[o + 6] = s?.stroke ? packed(s.stroke) : 0;
-      rows[o + 7] = s?.strokeWidth ? Math.round(parseFloat(s.strokeWidth) * 16) : 0;
+      rows[o + 7] = s?.strokeWidth ? Math.min(4095, Math.round(parseFloat(s.strokeWidth) * 16)) : 0;
+      rows[o + 7] |= head;
       rows[o + 8] = (e.zIndex ?? 0) + Z_BIAS;
     });
     this.e.bf_set_edges(this.h, this.scratch.ptr, rows.length);
+    this.gpuHeads = heads !== 0;
     this.staleEdges = 'all';
     this.svgStale = true;
     this.invalidate();
@@ -493,6 +522,11 @@ export class Flow {
     if (this.staleEdges !== 'all') this.staleEdges.add(slot);
     this.svgStale = true;
   }
+
+  private gpuHeads = false;
+  /** Whether the GPU has any edge to draw. */
+  private gpuEdges = false;
+  private gpuShown?: boolean;
 
   private uploadEdges() {
     const stale = this.staleEdges;
@@ -622,16 +656,25 @@ export class Flow {
     this.viewChanged();
   }
 
+  private show(v: Viewport) {
+    if (v.x === this.view.x && v.y === this.view.y && v.zoom === this.view.zoom) return;
+    this.view = v;
+    this.svgStale = true;
+    this.invalidate();
+    for (const fn of this.viewListeners) fn();
+  }
+
   /** @internal Reads the view back after the core moved it. */
   viewChanged() {
     this.small.reserve(24);
     this.e.bf_view(this.h, this.small.ptr, 3);
     const [x, y, zoom] = this.small.f64(3);
-    if (x === this.view.x && y === this.view.y && zoom === this.view.zoom) return false;
-    this.view = { x, y, zoom };
-    this.svgStale = true;
-    this.invalidate();
-    for (const fn of this.viewListeners) fn();
+    const v = this.wanted;
+    if (x === v.x && y === v.y && zoom === v.zoom) return false;
+    this.wanted = { x, y, zoom };
+    // An app that passes `viewport` decides what is shown.
+    if (!this.options.viewport) this.show(this.wanted);
+    this.options.onViewportChange?.(this.wanted);
     return true;
   }
 
@@ -658,10 +701,11 @@ export class Flow {
     this.small.reserve(32);
     if (this.e.bf_bounds(this.h, this.scratch.ptr, slots.length, this.small.ptr, 4)) return false;
     const [x, y, w, h] = this.small.f64(4);
-    const pad = o.padding ?? 0.1;
-    const px = Math.floor((this.width - this.width / (1 + pad)) * 0.5);
-    const py = Math.floor((this.height - this.height / (1 + pad)) * 0.5);
-    this.e.bf_fit(x, y, w, h, this.width, this.height, o.minZoom ?? this.options.minZoom ?? 0.5, o.maxZoom ?? this.options.maxZoom ?? 2, py, px, py, px, this.small.ptr, 3);
+    const p = o.padding ?? '5%';
+    const side = typeof p === 'object' ? p : { x: p, y: p };
+    const [top, bottom] = [side.top, side.bottom].map((v) => pixels(v ?? side.y ?? 0, this.height));
+    const [left, right] = [side.left, side.right].map((v) => pixels(v ?? side.x ?? 0, this.width));
+    this.e.bf_fit(x, y, w, h, this.width, this.height, o.minZoom ?? this.options.minZoom ?? 0.5, o.maxZoom ?? this.options.maxZoom ?? 2, top, right, bottom, left, this.small.ptr, 3);
     const [vx, vy, zoom] = this.small.f64(3);
     this.setViewport({ x: vx, y: vy, zoom }, o);
     return true;
@@ -707,7 +751,12 @@ export class Flow {
     this.input.frame();
     this.uploadEdges();
     this.drawSvgEdges();
-    this.gpu?.draw(x, y, zoom, this.width, this.height, this.colors.edge, this.colors.selected, this.options.edgeWidth ?? 1);
+    if (!this.gpu) return;
+    // A canvas under the nodes costs time even when it is empty.
+    if (this.gpuShown !== this.gpuEdges) this.canvas.style.display = (this.gpuShown = this.gpuEdges) ? '' : 'none';
+    if (!this.gpuEdges) return;
+    this.gpu.heads = this.gpuHeads;
+    this.gpu.draw(x, y, zoom, this.width, this.height, this.colors.edge, this.colors.selected, this.colors.marker, this.options.edgeWidth ?? 1);
   };
 
   /** Handles a click that bubbled to the container. A host that delivers its own events, like React, calls this. */
@@ -736,6 +785,18 @@ export class Flow {
 let probe: CanvasRenderingContext2D | undefined;
 const cache = new Map<string, number>();
 /** A CSS colour as 0xRRGGBBAA. */
+const pixels = (v: PaddingValue, size: number) => Math.floor(typeof v === 'number' ? v : v.endsWith('%') ? size * parseFloat(v) * 0.01 : parseFloat(v)) || 0;
+
+/** An arrowhead takes its colour from the edge's own stroke. */
+const OWN_COLOR = 1 << 16;
+/** An arrowhead for the GPU: 0 for none, 1 open, 2 closed, plus `OWN_COLOR`; -1 if only SVG can draw it. */
+function headBits(m: EdgeMarker | string | undefined, stroke?: string): number {
+  if (!m) return 0;
+  if (typeof m === 'string' || m.width || m.height || m.orient || m.strokeWidth || (m.markerUnits && m.markerUnits !== 'strokeWidth')) return -1;
+  if (m.color && m.color !== stroke) return -1;
+  return (m.type === 'arrow' ? 1 : 2) | (m.color ? OWN_COLOR : 0);
+}
+
 function packed(css: string): number {
   let c = cache.get(css);
   if (c === undefined) {

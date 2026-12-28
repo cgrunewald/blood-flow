@@ -8,6 +8,7 @@ struct View {
   size: vec2f, zoom: f32, segments: f32,
   color: vec4f,
   selected: vec4f,
+  marker: vec4f,
   width: f32, dpr: f32,
 }
 struct Node { hi: vec2f, lo: vec2f, size: vec2f, pad: vec2f }
@@ -30,6 +31,10 @@ fn control(p: vec2f, other: vec2f, side: u32) -> vec2f {
   let dir = SIDES[side];
   let w = dot(other - p, dir) / view.zoom;
   return p + dir * select(0.25 * 25.0 * sqrt(max(-w, 0.0)), 0.5 * w, w >= 0.0) * view.zoom;
+}
+fn stroke_width(bits: u32) -> f32 {
+  let own = f32((bits >> 8u) & 0xfffu) / 16.0;
+  return select(view.width, own, own > 0.0);
 }
 // edge.z holds the style bits written by Flow.edge_gpu in the Blood core, edge.w the colour.
 @vertex fn vs(@builtin(vertex_index) vi: u32, @location(0) edge: vec4u, @location(1) off: vec4f) -> Out {
@@ -54,8 +59,7 @@ fn control(p: vec2f, other: vec2f, side: u32) -> vec2f {
   if (dot(g, g) < 1e-6) { g = d - a; }
   if (dot(g, g) < 1e-6) { g = vec2f(1.0, 0.0); }
   let n = normalize(vec2f(-g.y, g.x));
-  let custom_width = f32(bits >> 8u) / 16.0;
-  let half = select(view.width, custom_width, custom_width > 0.0) * view.zoom * 0.5;
+  let half = stroke_width(bits) * view.zoom * 0.5;
   let reach = max(half, 0.5 / view.dpr) + 0.5 / view.dpr;
   let s = p + n * side * reach;
   out.pos = vec4f(s.x / view.size.x * 2.0 - 1.0, 1.0 - s.y / view.size.y * 2.0, 0.0, 1.0);
@@ -70,6 +74,63 @@ fn control(p: vec2f, other: vec2f, side: u32) -> vec2f {
   let cover = clamp(min(abs(in.across) + 0.5, in.half) - max(abs(in.across) - 0.5, -in.half), 0.0, 1.0);
   let a = in.color.a * cover;
   return vec4f(in.color.rgb * a, a);
+}
+
+// Arrowheads: React Flow's marker shapes. Units are a twentieth of the marker's 12.5 stroke widths.
+struct Head {
+  @builtin(position) pos: vec4f,
+  @location(0) at: vec2f,
+  @location(1) @interpolate(flat) unit: f32,
+  @location(2) @interpolate(flat) color: vec4f,
+  @location(3) @interpolate(flat) closed: u32,
+}
+@vertex fn head_vs(@builtin(vertex_index) vi: u32, @location(0) edge: vec4u, @location(1) off: vec4f) -> Head {
+  var out: Head;
+  let bits = edge.z;
+  let at_end = vi < 6u;
+  let shape = (bits >> select(20u, 22u, at_end)) & 3u;
+  let a = to_screen(nodes[edge.x], off.xy);
+  let d = to_screen(nodes[edge.y], off.zw);
+  let tip = select(a, d, at_end);
+  let far = select(d, a, at_end);
+  let side = select(bits & 3u, (bits >> 2u) & 3u, at_end);
+  var back = far - tip;
+  if ((bits & 16u) == 0u) {
+    // A curve arrives along its handle's side, unless its control point sits on the handle.
+    let c = control(tip, far, side) - tip;
+    if (dot(c, c) > 1e-6) { back = c; }
+  }
+  let unit = stroke_width(bits) * view.zoom * 0.625;
+  if ((bits & 64u) != 0u || shape == 0u || tip.x < -20.0 * unit || tip.y < -20.0 * unit || tip.x > view.size.x + 20.0 * unit || tip.y > view.size.y + 20.0 * unit) {
+    out.pos = vec4f(2.0, 2.0, 2.0, 1.0);
+    return out;
+  }
+  let dir = select(-normalize(back), vec2f(1.0, 0.0), dot(back, back) < 1e-6);
+  let corner = array(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0))[vi % 6u];
+  let edge_room = 1.0 / (unit * view.dpr);
+  let local = mix(vec2f(-5.5, -4.5) - edge_room, vec2f(0.5, 4.5) + edge_room, corner);
+  let s = tip + (dir * local.x + vec2f(-dir.y, dir.x) * local.y) * unit;
+  out.pos = vec4f(s.x / view.size.x * 2.0 - 1.0, 1.0 - s.y / view.size.y * 2.0, 0.0, 1.0);
+  out.at = local;
+  out.unit = unit * view.dpr;
+  out.color = select(view.marker, unpack4x8unorm(edge.w).wzyx, (bits & (1u << 24u)) != 0u);
+  out.closed = shape - 1u;
+  return out;
+}
+fn segment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+  let t = clamp(dot(p - a, b - a) / dot(b - a, b - a), 0.0, 1.0);
+  return distance(p, mix(a, b, t));
+}
+@fragment fn head_fs(in: Head) -> @location(0) vec4f {
+  let p = vec2f(in.at.x, abs(in.at.y));
+  let back = vec2f(-5.0, 4.0);
+  var d = segment(p, back, vec2f(0.0, 0.0));
+  if (in.closed != 0u) {
+    d = min(d, segment(p, back, vec2f(-5.0, 0.0)));
+    if (p.x > -5.0 && p.y < -0.8 * p.x) { d = 0.0; }
+  }
+  let a = in.color.a * clamp((0.5 - d) * in.unit + 0.5, 0.0, 1.0);
+  return vec4f(in.color.rgb * a, a);
 }`;
 
 export class EdgeRenderer {
@@ -77,16 +138,20 @@ export class EdgeRenderer {
   private edges?: GPUBuffer;
   private bind?: GPUBindGroup;
   private count = 0;
+  /** Whether any edge has an arrowhead for the GPU. */
+  heads = false;
   private uniform: GPUBuffer;
-  private data = new Float32Array(20);
+  private data = new Float32Array(24);
 
   private constructor(
     private device: GPUDevice,
     private context: GPUCanvasContext,
     private canvas: HTMLCanvasElement,
+    private layout: GPUBindGroupLayout,
     private pipeline: GPURenderPipeline,
+    private headPipeline: GPURenderPipeline,
   ) {
-    this.uniform = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.uniform = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   }
 
   static async create(canvas: HTMLCanvasElement): Promise<EdgeRenderer | null> {
@@ -103,19 +168,28 @@ export class EdgeRenderer {
     context.configure({ device, format, alphaMode: 'premultiplied' });
     const module = device.createShaderModule({ code: SHADER });
     const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
-    const pipeline = await device.createRenderPipelineAsync({
-      layout: 'auto',
+    const group = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      ],
+    });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [group] });
+    const make = (vs: string, fs: string, topology: GPUPrimitiveTopology) => device.createRenderPipelineAsync({
+      layout,
       vertex: {
         module,
+        entryPoint: vs,
         buffers: [
           { arrayStride: EDGE_BYTES, stepMode: 'instance', attributes: [
             { shaderLocation: 0, offset: 0, format: 'uint32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }] },
         ],
       },
-      fragment: { module, targets: [{ format, blend: { color: blend, alpha: blend } }] },
-      primitive: { topology: 'triangle-strip' },
+      fragment: { module, entryPoint: fs, targets: [{ format, blend: { color: blend, alpha: blend } }] },
+      primitive: { topology },
     });
-    return new EdgeRenderer(device, context, canvas, pipeline);
+    const [pipeline, heads] = await Promise.all([make('vs', 'fs', 'triangle-strip'), make('head_vs', 'head_fs', 'triangle-list')]);
+    return new EdgeRenderer(device, context, canvas, group, pipeline, heads);
   }
 
   private upload(old: GPUBuffer | undefined, data: ArrayBufferView, usage: number): GPUBuffer {
@@ -128,7 +202,7 @@ export class EdgeRenderer {
   setNodes(data: Float32Array) {
     this.nodes = this.upload(this.nodes, data, GPUBufferUsage.STORAGE);
     this.bind = this.device.createBindGroup({
-      layout: this.pipeline.getBindGroupLayout(0),
+      layout: this.layout,
       entries: [
         { binding: 0, resource: { buffer: this.uniform } },
         { binding: 1, resource: { buffer: this.nodes } },
@@ -149,7 +223,7 @@ export class EdgeRenderer {
     if (this.edges) this.device.queue.writeBuffer(this.edges, index * EDGE_BYTES, data as unknown as GPUAllowSharedBufferSource);
   }
 
-  draw(x: number, y: number, zoom: number, width: number, height: number, color: number[], selected: number[], strokeWidth: number) {
+  draw(x: number, y: number, zoom: number, width: number, height: number, color: number[], selected: number[], marker: number[], strokeWidth: number) {
     if (!this.bind || !this.edges || !width || !height) return;
     const dpr = devicePixelRatio;
     const pw = Math.round(width * dpr);
@@ -163,7 +237,7 @@ export class EdgeRenderer {
     const hx = Math.fround(camX);
     const hy = Math.fround(camY);
     const segments = Math.max(4, Math.min(MAX_SEGMENTS, Math.ceil(MAX_SEGMENTS * zoom)));
-    this.data.set([hx, hy, camX - hx, camY - hy, width, height, zoom, segments, ...color, ...selected, strokeWidth, dpr]);
+    this.data.set([hx, hy, camX - hx, camY - hy, width, height, zoom, segments, ...color, ...selected, ...marker, strokeWidth, dpr]);
     this.device.queue.writeBuffer(this.uniform, 0, this.data);
     const encoder = this.device.createCommandEncoder();
     const pass = encoder.beginRenderPass({
@@ -173,6 +247,10 @@ export class EdgeRenderer {
     pass.setBindGroup(0, this.bind);
     pass.setVertexBuffer(0, this.edges);
     pass.draw((segments + 1) * 2, this.count);
+    if (this.heads) {
+      pass.setPipeline(this.headPipeline);
+      pass.draw(12, this.count);
+    }
     pass.end();
     this.device.queue.submit([encoder.finish()]);
   }

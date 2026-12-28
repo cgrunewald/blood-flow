@@ -39,6 +39,17 @@ export interface FlowNode<D = any> {
   ariaLabel?: string;
 }
 
+/** An arrowhead. `width` and `height` default to 12.5 stroke widths. */
+export interface EdgeMarker {
+  type: 'arrow' | 'arrowclosed';
+  color?: string;
+  width?: number;
+  height?: number;
+  markerUnits?: string;
+  orient?: string;
+  strokeWidth?: number;
+}
+
 export interface FlowEdge<D = any> {
   id: string;
   source: string;
@@ -55,6 +66,16 @@ export interface FlowEdge<D = any> {
   animated?: boolean;
   zIndex?: number;
   label?: string | number;
+  labelStyle?: Record<string, any>;
+  /** Whether the label has a box behind it. Defaults to true. */
+  labelShowBg?: boolean;
+  labelBgStyle?: Record<string, any>;
+  /** Room between the label and the edge of its box. Defaults to `[2, 4]`. */
+  labelBgPadding?: [number, number];
+  labelBgBorderRadius?: number;
+  /** An arrowhead, or the id of your own SVG `<marker>`. */
+  markerStart?: EdgeMarker | string;
+  markerEnd?: EdgeMarker | string;
   className?: string;
   style?: any;
 }
@@ -91,7 +112,10 @@ export type ElementChange<T> =
   | { id: string; type: 'update'; item: Partial<T> }
   | { id: string; type: 'data'; data: any; replace?: boolean };
 
-export interface FitViewOptions { padding?: number; minZoom?: number; maxZoom?: number; duration?: number; nodes?: { id: string }[] }
+/** A number of pixels, or text such as `20px` or `5%` of the pane. */
+export type PaddingValue = number | `${number}px` | `${number}%`;
+export type Padding = PaddingValue | { x?: PaddingValue; y?: PaddingValue; top?: PaddingValue; right?: PaddingValue; bottom?: PaddingValue; left?: PaddingValue };
+export interface FitViewOptions { /** Defaults to `5%`. */ padding?: Padding; minZoom?: number; maxZoom?: number; duration?: number; nodes?: { id: string }[] }
 
 type NodeEvent = (event: MouseEvent, node: FlowNode) => void;
 type NodeDrag = (event: PointerEvent, node: FlowNode, nodes: FlowNode[]) => void;
@@ -101,6 +125,8 @@ type Move = (event: Event | null, viewport: Viewport) => void;
 /** Names, meanings and defaults are React Flow's. */
 export interface FlowOptions {
   defaultViewport?: Viewport;
+  /** Shows exactly this view. Take changes from `onViewportChange` and pass them back in. */
+  viewport?: Viewport;
   minZoom?: number;
   maxZoom?: number;
   translateExtent?: Extent;
@@ -108,6 +134,12 @@ export interface FlowOptions {
   nodeOrigin?: [number, number];
   fitView?: boolean;
   fitViewOptions?: FitViewOptions;
+  /**
+   * `true` removes nodes that are off screen, so that huge diagrams stay fast. `false` keeps every node mounted, along
+   * with what its elements remember, such as typed text and scroll positions. Without it, diagrams of up to 500 nodes
+   * stay mounted.
+   */
+  onlyRenderVisibleElements?: boolean;
 
   nodesDraggable?: boolean;
   nodesConnectable?: boolean;
@@ -152,6 +184,8 @@ export interface FlowOptions {
   edgeColor?: string;
   selectedEdgeColor?: string;
   edgeWidth?: number;
+  /** The colour of arrowheads that have none of their own. Defaults to `#b1b1b7`. */
+  defaultMarkerColor?: string;
   /** Set to `false` to draw edges as SVG even where WebGPU works. */
   webgpu?: boolean;
 
@@ -168,6 +202,7 @@ export interface FlowOptions {
   onSelectionDragStop?: SelectionDrag;
   onSelectionStart?: (event: PointerEvent) => void;
   onSelectionEnd?: (event: PointerEvent) => void;
+  onViewportChange?: (viewport: Viewport) => void;
   onMoveStart?: Move;
   onMove?: Move;
   onMoveEnd?: Move;

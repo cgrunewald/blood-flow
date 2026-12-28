@@ -26,7 +26,7 @@ try {
   await page.waitForTimeout(50);
   s = await state();
   assert.deepEqual([s.nodes.map((n) => n.id), s.edges.map((e) => e.id)], [['b', 'c'], ['b-c']]);
-  await page.evaluate(() => flow.fitView({ padding: 0.2 }));
+  await page.evaluate(() => flow.fitView({ padding: '10%' }));
   assert.ok((await page.evaluate(() => flow.getViewport().zoom)) > 1);
   await page.evaluate(() => flow.destroy());
   assert.equal(await page.locator('.react-flow__renderer').count(), 0);
