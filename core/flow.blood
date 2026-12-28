@@ -1,0 +1,132 @@
+/// Graph and viewport state. Positions are `f64` in flow coordinates; only GPU output is `f32`.
+namespace bs
+
+/// Floats written per node for the GPU: position high xy, position low xy, size, padding.
+pub const NODE_GPU_FLOATS: u64 = 8
+
+pub struct Flow {
+    pub x: Vec<f64>
+    pub y: Vec<f64>
+    pub w: Vec<f64>
+    pub h: Vec<f64>
+    pub tx: f64 = 0.0
+    pub ty: f64 = 0.0
+    pub zoom: f64 = 1.0
+    pub min_zoom: f64 = 0.5
+    pub max_zoom: f64 = 2.0
+    pub drag_ids: Vec<u32>
+    pub drag_x: Vec<f64>
+    pub drag_y: Vec<f64>
+}
+
+pub fn Flow.new() -> Flow {
+    Flow { x: [], y: [], w: [], h: [], drag_ids: [], drag_x: [], drag_y: [] }
+}
+
+/// Replaces every node. `geo` holds x, y, width, height per node.
+pub fn Flow.set_nodes(mut f: Flow, geo: [f64]) {
+    f.x.clear()
+    f.y.clear()
+    f.w.clear()
+    f.h.clear()
+    let n: u64 = geo.len() / 4
+    for i in 0..n {
+        f.x.push(geo[i * 4])
+        f.y.push(geo[i * 4 + 1])
+        f.w.push(geo[i * 4 + 2])
+        f.h.push(geo[i * 4 + 3])
+    }
+}
+
+pub fn Flow.set_node(mut f: Flow, i: u64, x: f64, y: f64, w: f64, h: f64) {
+    f.x[i] = x
+    f.y[i] = y
+    f.w[i] = w
+    f.h[i] = h
+}
+
+/// Writes nodes `from..to` for the GPU. Each coordinate is split into two `f32`s so that
+/// subtracting the camera in the shader keeps sub-pixel precision far from the origin.
+pub fn Flow.write_gpu(f: Flow, from: u64, to: u64, mut out: [f32]) {
+    for i in from..to {
+        let o: u64 = (i - from) * NODE_GPU_FLOATS
+        let hx: f32 = f.x[i].to_f32()
+        let hy: f32 = f.y[i].to_f32()
+        out[o] = hx
+        out[o + 1] = hy
+        out[o + 2] = (f.x[i] - hx.to_f64()).to_f32()
+        out[o + 3] = (f.y[i] - hy.to_f64()).to_f32()
+        out[o + 4] = f.w[i].to_f32()
+        out[o + 5] = f.h[i].to_f32()
+        out[o + 6] = 0.0
+        out[o + 7] = 0.0
+    }
+}
+
+pub fn clamp(v: f64, lo: f64, hi: f64) -> f64 { std.f64.min(std.f64.max(v, lo), hi) }
+
+pub fn Flow.pan(mut f: Flow, dx: f64, dy: f64) {
+    f.tx = f.tx + dx
+    f.ty = f.ty + dy
+}
+
+/// Zooms by `2^delta` and keeps the flow point under screen point (`px`, `py`) fixed.
+pub fn Flow.zoom_at(mut f: Flow, px: f64, py: f64, delta: f64) {
+    let next: f64 = clamp(f.zoom * std.f64.exp2(delta), f.min_zoom, f.max_zoom)
+    let wx: f64 = (px - f.tx) / f.zoom
+    let wy: f64 = (py - f.ty) / f.zoom
+    f.tx = px - wx * next
+    f.ty = py - wy * next
+    f.zoom = next
+}
+
+/// Writes the indices of nodes that overlap the screen, grown by `margin` pixels on each side.
+/// Nodes being dragged are always included.
+pub fn Flow.visible(f: Flow, width: f64, height: f64, margin: f64, mut out: [u32]) -> u64 {
+    let x0: f64 = (0.0 - margin - f.tx) / f.zoom
+    let y0: f64 = (0.0 - margin - f.ty) / f.zoom
+    let x1: f64 = (width + margin - f.tx) / f.zoom
+    let y1: f64 = (height + margin - f.ty) / f.zoom
+    let n: u64 = 0
+    for i in 0..f.x.len() {
+        if f.x[i] < x1 && f.y[i] < y1 && f.x[i] + f.w[i] > x0 && f.y[i] + f.h[i] > y0 {
+            out[n] = i.to_u32()
+            n += 1
+        }
+    }
+    n
+}
+
+/// Remembers where the dragged nodes started.
+pub fn Flow.drag_begin(mut f: Flow, ids: [u32]) {
+    f.drag_ids.clear()
+    f.drag_x.clear()
+    f.drag_y.clear()
+    for id in ids {
+        f.drag_ids.push(id)
+        f.drag_x.push(f.x[id.to_u64()])
+        f.drag_y.push(f.y[id.to_u64()])
+    }
+}
+
+/// Writes the x, y each dragged node would have after the pointer moved (`dx`, `dy`) screen
+/// pixels. State is unchanged: a controlled app decides whether the move happens.
+pub fn Flow.drag_to(f: Flow, dx: f64, dy: f64, mut out: [f64]) {
+    for i in 0..f.drag_ids.len() {
+        out[i * 2] = f.drag_x[i] + dx / f.zoom
+        out[i * 2 + 1] = f.drag_y[i] + dy / f.zoom
+    }
+}
+
+/// Writes source and target handle offsets (sx, sy, tx, ty) for each edge, relative to its nodes:
+/// bottom centre to top centre.
+pub fn Flow.edge_offsets(f: Flow, ends: [u32], mut out: [f32]) {
+    for e in 0..ends.len() / 2 {
+        let s: u64 = ends[e * 2].to_u64()
+        let t: u64 = ends[e * 2 + 1].to_u64()
+        out[e * 4] = (f.w[s] / 2.0).to_f32()
+        out[e * 4 + 1] = f.h[s].to_f32()
+        out[e * 4 + 2] = (f.w[t] / 2.0).to_f32()
+        out[e * 4 + 3] = 0.0
+    }
+}

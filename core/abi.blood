@@ -1,0 +1,93 @@
+/// Exports for the JavaScript host. A flow is an opaque handle; slices cross as pointer and length.
+/// Exports that fill a caller's buffer take the state out of its handle and put it back, because a
+/// `with_box` callback may not lend that buffer onwards.
+namespace bs
+
+pub fn root() -> u8 { 0 }
+
+@export("bs_new")
+pub fn abi_new() -> u64 { std.hot.box_new(Flow.new()) }
+
+@export("bs_free")
+pub fn abi_free(h: u64) { std.hot.box_drop<Flow>(h) }
+
+@export("bs_set_nodes")
+pub fn abi_set_nodes(h: u64, geo: [f64]) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f => f.set_nodes(geo) }
+}
+
+@export("bs_set_node")
+pub fn abi_set_node(h: u64, i: u32, x: f64, y: f64, w: f64, ht: f64) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f => f.set_node(i.to_u64(), x, y, w, ht) }
+}
+
+@export("bs_write_gpu")
+pub fn abi_write_gpu(h: u64, from: u32, to: u32, mut out: [f32]) {
+    let f: Flow = std.hot.box_take<Flow>(h)
+    f.write_gpu(from.to_u64(), to.to_u64(), mut out)
+    std.hot.box_put<Flow>(h, move f)
+}
+
+@export("bs_set_view")
+pub fn abi_set_view(h: u64, x: f64, y: f64, zoom: f64) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f =>
+        f.tx = x
+        f.ty = y
+        f.zoom = clamp(zoom, f.min_zoom, f.max_zoom)
+    }
+}
+
+@export("bs_set_zoom_range")
+pub fn abi_set_zoom_range(h: u64, lo: f64, hi: f64) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f =>
+        f.min_zoom = lo
+        f.max_zoom = hi
+    }
+}
+
+@export("bs_pan")
+pub fn abi_pan(h: u64, dx: f64, dy: f64) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f => f.pan(dx, dy) }
+}
+
+@export("bs_zoom_at")
+pub fn abi_zoom_at(h: u64, px: f64, py: f64, delta: f64) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f => f.zoom_at(px, py, delta) }
+}
+
+/// Writes x, y, zoom.
+@export("bs_view")
+pub fn abi_view(h: u64, mut out: [f64]) {
+    std.hot.with_box<Flow, ()>(h) { f =>
+        out[0] = f.tx
+        out[1] = f.ty
+        out[2] = f.zoom
+    }
+}
+
+@export("bs_visible")
+pub fn abi_visible(h: u64, width: f64, height: f64, margin: f64, mut out: [u32]) -> u32 {
+    let f: Flow = std.hot.box_take<Flow>(h)
+    let n: u32 = f.visible(width, height, margin, mut out).to_u32()
+    std.hot.box_put<Flow>(h, move f)
+    n
+}
+
+@export("bs_drag_begin")
+pub fn abi_drag_begin(h: u64, ids: [u32]) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f => f.drag_begin(ids) }
+}
+
+@export("bs_drag_to")
+pub fn abi_drag_to(h: u64, dx: f64, dy: f64, mut out: [f64]) {
+    let f: Flow = std.hot.box_take<Flow>(h)
+    f.drag_to(dx, dy, mut out)
+    std.hot.box_put<Flow>(h, move f)
+}
+
+@export("bs_edge_offsets")
+pub fn abi_edge_offsets(h: u64, ends: [u32], mut out: [f32]) {
+    let f: Flow = std.hot.box_take<Flow>(h)
+    f.edge_offsets(ends, mut out)
+    std.hot.box_put<Flow>(h, move f)
+}

@@ -1,0 +1,231 @@
+/// Edge paths and viewport math. Ported from @xyflow/system 1.0.2 (MIT, see THIRD-PARTY-NOTICES.md),
+/// keeping its order of operations so that results are equal bit for bit.
+namespace bs
+
+@derive(Copy, Eq)
+pub enum Side { Left, Top, Right, Bottom }
+
+pub fn Side.from_code(c: u32) -> Side {
+    match c {
+        0 => .Left
+        1 => .Top
+        2 => .Right
+        _ => .Bottom
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Pt { pub x: f64, pub y: f64 }
+
+fn Side.dir(s: Side) -> Pt {
+    match s {
+        .Left => Pt { x: -1.0, y: 0.0 }
+        .Top => Pt { x: 0.0, y: -1.0 }
+        .Right => Pt { x: 1.0, y: 0.0 }
+        .Bottom => Pt { x: 0.0, y: 1.0 }
+    }
+}
+
+/// A label point and its distance from the source.
+@derive(Copy)
+pub struct Label { pub x: f64, pub y: f64, pub dx: f64, pub dy: f64 }
+
+fn control_offset(distance: f64, curvature: f64) -> f64 {
+    if distance >= 0.0 { 0.5 * distance } else { curvature * 25.0 * std.f64.sqrt(0.0 - distance) }
+}
+
+fn bezier_control(s: Side, a: Pt, b: Pt, c: f64) -> Pt {
+    match s {
+        .Left => Pt { x: a.x - control_offset(a.x - b.x, c), y: a.y }
+        .Right => Pt { x: a.x + control_offset(b.x - a.x, c), y: a.y }
+        .Top => Pt { x: a.x, y: a.y - control_offset(a.y - b.y, c) }
+        .Bottom => Pt { x: a.x, y: a.y + control_offset(b.y - a.y, c) }
+    }
+}
+
+/// Returns both control points and the label for a cubic edge.
+pub fn bezier(a: Pt, sa: Side, b: Pt, sb: Side, curvature: f64) -> (Pt, Pt, Label) {
+    let c1: Pt = bezier_control(sa, a, b, curvature)
+    let c2: Pt = bezier_control(sb, b, a, curvature)
+    let x: f64 = a.x * 0.125 + c1.x * 0.375 + c2.x * 0.375 + b.x * 0.125
+    let y: f64 = a.y * 0.125 + c1.y * 0.375 + c2.y * 0.375 + b.y * 0.125
+    (c1, c2, Label { x, y, dx: std.f64.abs(x - a.x), dy: std.f64.abs(y - a.y) })
+}
+
+pub fn edge_center(a: Pt, b: Pt) -> Label {
+    let dx: f64 = std.f64.abs(b.x - a.x) / 2.0
+    let dy: f64 = std.f64.abs(b.y - a.y) / 2.0
+    Label {
+        x: if b.x < a.x { b.x + dx } else { b.x - dx }
+        y: if b.y < a.y { b.y + dy } else { b.y - dy }
+        dx
+        dy
+    }
+}
+
+pub struct StepOptions {
+    pub center_x: Option<f64>
+    pub center_y: Option<f64>
+    pub offset: f64
+    pub step: f64
+}
+
+/// True when `b` lies on the straight segment from `a` to `c`.
+fn is_between(a: Pt, b: Pt, c: Pt) -> bool {
+    (a.x == b.x && b.x == c.x && (b.y - a.y) * (c.y - b.y) >= 0.0)
+        || (a.y == b.y && b.y == c.y && (b.x - a.x) * (c.x - b.x) >= 0.0)
+}
+
+fn axis(p: Pt, horizontal: bool) -> f64 { if horizontal { p.x } else { p.y } }
+
+/// Corner points of an orthogonal edge, ends included, and its label.
+pub fn step_points(a: Pt, sa: Side, b: Pt, sb: Side, o: StepOptions) -> (Vec<Pt>, Label) {
+    let da: Pt = sa.dir()
+    let db: Pt = sb.dir()
+    let ga: Pt = Pt { x: a.x + da.x * o.offset, y: a.y + da.y * o.offset }
+    let gb: Pt = Pt { x: b.x + db.x * o.offset, y: b.y + db.y * o.offset }
+    let horizontal: bool = sa == Side.Left || sa == Side.Right
+    let current: f64 = if axis(ga, horizontal) < axis(gb, horizontal) { 1.0 } else { -1.0 }
+    let shift_a: Pt = Pt { x: 0.0, y: 0.0 }
+    let shift_b: Pt = Pt { x: 0.0, y: 0.0 }
+    let mid: Vec<Pt> = []
+    let cx: f64 = 0.0
+    let cy: f64 = 0.0
+
+    if axis(da, horizontal) * axis(db, horizontal) == -1.0 {
+        if horizontal {
+            cx = o.center_x ?? (ga.x + (gb.x - ga.x) * o.step)
+            cy = o.center_y ?? ((ga.y + gb.y) / 2.0)
+        } else {
+            cx = o.center_x ?? ((ga.x + gb.x) / 2.0)
+            cy = o.center_y ?? (ga.y + (gb.y - ga.y) * o.step)
+        }
+        let vertical_split: bool = (axis(da, horizontal) == current) == horizontal
+        if vertical_split {
+            mid.push(Pt { x: cx, y: ga.y })
+            mid.push(Pt { x: cx, y: gb.y })
+        } else {
+            mid.push(Pt { x: ga.x, y: cy })
+            mid.push(Pt { x: gb.x, y: cy })
+        }
+    } else {
+        let source_target: Pt = Pt { x: ga.x, y: gb.y }
+        let target_source: Pt = Pt { x: gb.x, y: ga.y }
+        let forward: bool = axis(da, horizontal) == current
+        let corner: Pt = if forward == horizontal { target_source } else { source_target }
+
+        if sa == sb {
+            let diff: f64 = std.f64.abs(axis(a, horizontal) - axis(b, horizontal))
+            if diff <= o.offset {
+                let gap: f64 = std.f64.min(o.offset - 1.0, o.offset - diff)
+                if forward {
+                    let s: f64 = (if axis(ga, horizontal) > axis(a, horizontal) { -1.0 } else { 1.0 }) * gap
+                    shift_a = if horizontal { Pt { x: s, y: 0.0 } } else { Pt { x: 0.0, y: s } }
+                } else {
+                    let s: f64 = (if axis(gb, horizontal) > axis(b, horizontal) { -1.0 } else { 1.0 }) * gap
+                    shift_b = if horizontal { Pt { x: s, y: 0.0 } } else { Pt { x: 0.0, y: s } }
+                }
+            }
+        } else {
+            let same_dir: bool = axis(da, horizontal) == axis(db, !horizontal)
+            let gt: bool = axis(ga, !horizontal) > axis(gb, !horizontal)
+            let lt: bool = axis(ga, !horizontal) < axis(gb, !horizontal)
+            let positive: bool = axis(da, horizontal) == 1.0
+            let flip: bool = (positive && ((!same_dir && gt) || (same_dir && lt)))
+                || (!positive && ((!same_dir && lt) || (same_dir && gt)))
+            if flip { corner = if horizontal { source_target } else { target_source } }
+        }
+        mid.push(corner)
+        let pa: Pt = Pt { x: ga.x + shift_a.x, y: ga.y + shift_a.y }
+        let pb: Pt = Pt { x: gb.x + shift_b.x, y: gb.y + shift_b.y }
+        let mx: f64 = std.f64.max(std.f64.abs(pa.x - corner.x), std.f64.abs(pb.x - corner.x))
+        let my: f64 = std.f64.max(std.f64.abs(pa.y - corner.y), std.f64.abs(pb.y - corner.y))
+        if mx >= my {
+            cx = (pa.x + pb.x) / 2.0
+            cy = corner.y
+        } else {
+            cx = corner.x
+            cy = (pa.y + pb.y) / 2.0
+        }
+    }
+
+    let all: Vec<Pt> = [a, Pt { x: ga.x + shift_a.x, y: ga.y + shift_a.y }]
+    for p in mid { all.push(p) }
+    all.push(Pt { x: gb.x + shift_b.x, y: gb.y + shift_b.y })
+    all.push(b)
+    let path: Vec<Pt> = []
+    for p in all {
+        let k: u64 = path.len()
+        // Drop a point the path runs straight through; it would shrink the next bend.
+        if k >= 2 && is_between(path[k - 2], path[k - 1], p) { path.truncate(k - 1) }
+        path.push(p)
+    }
+    let centre: Label = edge_center(a, b)
+    (path, Label { x: cx, y: cy, dx: centre.dx, dy: centre.dy })
+}
+
+fn distance(a: Pt, b: Pt) -> f64 {
+    let dx: f64 = b.x - a.x
+    let dy: f64 = b.y - a.y
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+
+/// Where a rounded corner at `b` starts and ends, or `.None` when the path is straight there.
+pub fn bend(a: Pt, b: Pt, c: Pt, radius: f64) -> Option<(Pt, Pt)> {
+    if (a.x == b.x && b.x == c.x) || (a.y == b.y && b.y == c.y) { return .None }
+    let size: f64 = std.f64.min(std.f64.min(distance(a, b) / 2.0, distance(b, c) / 2.0), radius)
+    if a.y == b.y {
+        let dx: f64 = if a.x < c.x { -1.0 } else { 1.0 }
+        let dy: f64 = if a.y < c.y { 1.0 } else { -1.0 }
+        return .Some((Pt { x: b.x + size * dx, y: b.y }, Pt { x: b.x, y: b.y + size * dy }))
+    }
+    let dx: f64 = if a.x < c.x { 1.0 } else { -1.0 }
+    let dy: f64 = if a.y < c.y { -1.0 } else { 1.0 }
+    .Some((Pt { x: b.x, y: b.y + size * dy }, Pt { x: b.x + size * dx, y: b.y }))
+}
+
+@derive(Copy)
+pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+@derive(Copy)
+pub struct Insets { pub top: f64, pub right: f64, pub bottom: f64, pub left: f64 }
+
+/// The viewport (x, y, zoom) that fits `r` into a pane, with at least `pad` pixels around it.
+pub fn fit(r: Rect, width: f64, height: f64, min_zoom: f64, max_zoom: f64, pad: Insets) -> (f64, f64, f64) {
+    let zx: f64 = (width - (pad.left + pad.right)) / r.w
+    let zy: f64 = (height - (pad.top + pad.bottom)) / r.h
+    let zoom: f64 = clamp(std.f64.min(zx, zy), min_zoom, max_zoom)
+    let x: f64 = width / 2.0 - (r.x + r.w / 2.0) * zoom
+    let y: f64 = height / 2.0 - (r.y + r.h / 2.0) * zoom
+    let left: f64 = std.f64.floor(r.x * zoom + x)
+    let top: f64 = std.f64.floor(r.y * zoom + y)
+    let right: f64 = std.f64.floor(width - ((r.x + r.w) * zoom + x))
+    let bottom: f64 = std.f64.floor(height - ((r.y + r.h) * zoom + y))
+    (
+        x - std.f64.min(left - pad.left, 0.0) + std.f64.min(right - pad.right, 0.0),
+        y - std.f64.min(top - pad.top, 0.0) + std.f64.min(bottom - pad.bottom, 0.0),
+        zoom,
+    )
+}
+
+pub fn overlap_area(a: Rect, b: Rect) -> f64 {
+    let w: f64 = std.f64.max(0.0, std.f64.min(a.x + a.w, b.x + b.w) - std.f64.max(a.x, b.x))
+    let h: f64 = std.f64.max(0.0, std.f64.min(a.y + a.h, b.y + b.h) - std.f64.max(a.y, b.y))
+    std.f64.ceil(w * h)
+}
+
+/// Writes the nodes inside a screen rectangle under the view (`tx`, `ty`, `zoom`). With
+/// `partially`, touching is enough. Like React Flow, a node without a size always counts.
+pub fn Flow.inside(f: Flow, r: Rect, tx: f64, ty: f64, zoom: f64, partially: bool, mut out: [u32]) -> u64 {
+    let pane: Rect = Rect { x: (r.x - tx) / zoom, y: (r.y - ty) / zoom, w: r.w / zoom, h: r.h / zoom }
+    let n: u64 = 0
+    for i in 0..f.x.len() {
+        let node: Rect = Rect { x: f.x[i], y: f.y[i], w: f.w[i], h: f.h[i] }
+        let over: f64 = overlap_area(pane, node)
+        if (partially && over > 0.0) || over >= node.w * node.h {
+            out[n] = i.to_u32()
+            n += 1
+        }
+    }
+    n
+}

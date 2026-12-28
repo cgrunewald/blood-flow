@@ -1,0 +1,17 @@
+{
+  "name": "blood-state-workspace",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "build:wasm": "sh scripts/build-wasm.sh",
+    "typecheck": "tsc --noEmit",
+    "bench": "node bench/run.mjs"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@webgpu/types": "*",
+    "typescript": "6.0.3"
+  }
+}

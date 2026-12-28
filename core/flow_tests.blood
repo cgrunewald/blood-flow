@@ -1,0 +1,50 @@
+namespace bs
+
+test "zoom keeps the point under the cursor fixed" {
+    let f: Flow = Flow.new()
+    f.pan(30.0, -12.0)
+    f.zoom_at(200.0, 100.0, 0.5)
+    let before: f64 = (200.0 - 30.0) / 1.0
+    let after: f64 = (200.0 - f.tx) / f.zoom
+    assert std.f64.abs(before - after) < 0.000000001
+}
+
+test "zoom stops at its limits" {
+    let f: Flow = Flow.new()
+    f.zoom_at(0.0, 0.0, 10.0)
+    assert f.zoom == 2.0
+    f.zoom_at(0.0, 0.0, -10.0)
+    assert f.zoom == 0.5
+}
+
+test "visible matches the screen rectangle" {
+    let f: Flow = Flow.new()
+    let geo: Vec<f64> = [0.0, 0.0, 10.0, 10.0, 500.0, 0.0, 10.0, 10.0, -10.0, 0.0, 10.0, 10.0]
+    f.set_nodes(geo)
+    let out: Vec<u32> = Vec.filled<u32>(3, 9)
+    assert f.visible(100.0, 100.0, 0.0, mut out) == 1
+    assert out[0] == 0
+    assert f.visible(100.0, 100.0, 1.0, mut out) == 2
+}
+
+test "drag divides by zoom and leaves state alone" {
+    let f: Flow = Flow.new()
+    let geo: Vec<f64> = [5.0, 6.0, 10.0, 10.0]
+    f.set_nodes(geo)
+    f.zoom = 2.0
+    let ids: Vec<u32> = [0]
+    f.drag_begin(ids)
+    let out: Vec<f64> = Vec.filled<f64>(2, 0.0)
+    f.drag_to(10.0, 20.0, mut out)
+    assert out[0] == 10.0 && out[1] == 16.0
+    assert f.x[0] == 5.0
+}
+
+test "gpu split keeps precision far from the origin" {
+    let f: Flow = Flow.new()
+    let geo: Vec<f64> = [123456789.375, 0.0, 10.0, 10.0]
+    f.set_nodes(geo)
+    let out: Vec<f32> = Vec.filled<f32>(8, 0.0)
+    f.write_gpu(0, 1, mut out)
+    assert out[0].to_f64() + out[2].to_f64() == 123456789.375
+}
