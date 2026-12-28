@@ -1,36 +1,48 @@
-/** Draws bezier edges with WebGPU. Node positions live in a storage buffer that edges index. */
+/** Draws bezier and straight edges with WebGPU. Node positions live in a storage buffer that edges index. */
 const MAX_SEGMENTS = 32;
+const EDGE_BYTES = 32;
 
 const SHADER = /* wgsl */ `
 struct View {
   cam_hi: vec2f, cam_lo: vec2f,
   size: vec2f, zoom: f32, segments: f32,
   color: vec4f,
+  selected: vec4f,
   width: f32, dpr: f32,
 }
 struct Node { hi: vec2f, lo: vec2f, size: vec2f, pad: vec2f }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> nodes: array<Node>;
 
-struct Out { @builtin(position) pos: vec4f, @location(0) across: f32, @location(1) @interpolate(flat) half: f32 }
+struct Out {
+  @builtin(position) pos: vec4f,
+  @location(0) across: f32,
+  @location(1) @interpolate(flat) half: f32,
+  @location(2) @interpolate(flat) color: vec4f,
+}
+const SIDES = array(vec2f(-1.0, 0.0), vec2f(0.0, -1.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0));
 
 fn to_screen(n: Node, off: vec2f) -> vec2f {
   return ((n.hi - view.cam_hi) + (n.lo - view.cam_lo) + off) * view.zoom;
 }
-fn control(d: f32) -> f32 {
-  let w = d / view.zoom;
-  return select(0.25 * 25.0 * sqrt(max(-w, 0.0)), 0.5 * w, w >= 0.0) * view.zoom;
+/// The control point of an edge end at p that leaves towards a side and heads for the other end.
+fn control(p: vec2f, other: vec2f, side: u32) -> vec2f {
+  let dir = SIDES[side];
+  let w = dot(other - p, dir) / view.zoom;
+  return p + dir * select(0.25 * 25.0 * sqrt(max(-w, 0.0)), 0.5 * w, w >= 0.0) * view.zoom;
 }
-@vertex fn vs(@builtin(vertex_index) vi: u32, @location(0) ends: vec2u, @location(1) off: vec4f) -> Out {
+// edge.z holds the style bits written by Flow.edge_gpu in the Blood core, edge.w the colour.
+@vertex fn vs(@builtin(vertex_index) vi: u32, @location(0) edge: vec4u, @location(1) off: vec4f) -> Out {
   var out: Out;
-  let a = to_screen(nodes[ends.x], off.xy);
-  let d = to_screen(nodes[ends.y], off.zw);
-  let c = control(d.y - a.y);
-  let b1 = a + vec2f(0.0, c);
-  let b2 = d - vec2f(0.0, c);
+  let bits = edge.z;
+  let a = to_screen(nodes[edge.x], off.xy);
+  let d = to_screen(nodes[edge.y], off.zw);
+  let straight = (bits & 16u) != 0u;
+  let b1 = select(control(a, d, bits & 3u), mix(a, d, 1.0 / 3.0), straight);
+  let b2 = select(control(d, a, (bits >> 2u) & 3u), mix(a, d, 2.0 / 3.0), straight);
   let lo = min(min(a, d), min(b1, b2)) - 2.0;
   let hi = max(max(a, d), max(b1, b2)) + 2.0;
-  if (hi.x < 0.0 || hi.y < 0.0 || lo.x > view.size.x || lo.y > view.size.y) {
+  if ((bits & 64u) != 0u || hi.x < 0.0 || hi.y < 0.0 || lo.x > view.size.x || lo.y > view.size.y) {
     out.pos = vec4f(2.0, 2.0, 2.0, 1.0);
     return out;
   }
@@ -42,29 +54,31 @@ fn control(d: f32) -> f32 {
   if (dot(g, g) < 1e-6) { g = d - a; }
   if (dot(g, g) < 1e-6) { g = vec2f(1.0, 0.0); }
   let n = normalize(vec2f(-g.y, g.x));
-  let half = view.width * view.zoom * 0.5;
+  let custom_width = f32(bits >> 8u) / 16.0;
+  let half = select(view.width, custom_width, custom_width > 0.0) * view.zoom * 0.5;
   let reach = max(half, 0.5 / view.dpr) + 0.5 / view.dpr;
   let s = p + n * side * reach;
   out.pos = vec4f(s.x / view.size.x * 2.0 - 1.0, 1.0 - s.y / view.size.y * 2.0, 0.0, 1.0);
   out.across = side * reach * view.dpr;
   out.half = half * view.dpr;
+  let base = select(view.color, unpack4x8unorm(edge.w).wzyx, edge.w != 0u);
+  out.color = select(base, view.selected, (bits & 32u) != 0u);
   return out;
 }
 @fragment fn fs(in: Out) -> @location(0) vec4f {
   // Coverage of a one-pixel box by the stroke, so strokes thinner than a pixel fade out.
   let cover = clamp(min(abs(in.across) + 0.5, in.half) - max(abs(in.across) - 0.5, -in.half), 0.0, 1.0);
-  let a = view.color.a * cover;
-  return vec4f(view.color.rgb * a, a);
+  let a = in.color.a * cover;
+  return vec4f(in.color.rgb * a, a);
 }`;
 
 export class EdgeRenderer {
   private nodes?: GPUBuffer;
-  private ends?: GPUBuffer;
-  private offsets?: GPUBuffer;
+  private edges?: GPUBuffer;
   private bind?: GPUBindGroup;
   private count = 0;
   private uniform: GPUBuffer;
-  private data = new Float32Array(16);
+  private data = new Float32Array(20);
 
   private constructor(
     private device: GPUDevice,
@@ -72,7 +86,7 @@ export class EdgeRenderer {
     private canvas: HTMLCanvasElement,
     private pipeline: GPURenderPipeline,
   ) {
-    this.uniform = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.uniform = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   }
 
   static async create(canvas: HTMLCanvasElement): Promise<EdgeRenderer | null> {
@@ -94,8 +108,8 @@ export class EdgeRenderer {
       vertex: {
         module,
         buffers: [
-          { arrayStride: 8, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32x2' }] },
-          { arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x4' }] },
+          { arrayStride: EDGE_BYTES, stepMode: 'instance', attributes: [
+            { shaderLocation: 0, offset: 0, format: 'uint32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }] },
         ],
       },
       fragment: { module, targets: [{ format, blend: { color: blend, alpha: blend } }] },
@@ -126,14 +140,17 @@ export class EdgeRenderer {
     if (this.nodes) this.device.queue.writeBuffer(this.nodes, index * 32, data as unknown as GPUAllowSharedBufferSource);
   }
 
-  setEdges(ends: Uint32Array, offsets: Float32Array) {
-    this.count = ends.length / 2;
-    this.ends = this.upload(this.ends, ends, GPUBufferUsage.VERTEX);
-    this.offsets = this.upload(this.offsets, offsets, GPUBufferUsage.VERTEX);
+  setEdges(data: Uint32Array) {
+    this.count = data.length / (EDGE_BYTES / 4);
+    this.edges = this.upload(this.edges, data, GPUBufferUsage.VERTEX);
   }
 
-  draw(x: number, y: number, zoom: number, width: number, height: number, color: number[], strokeWidth: number) {
-    if (!this.bind || !this.ends || !this.offsets || !width || !height) return;
+  updateEdge(index: number, data: Uint32Array) {
+    if (this.edges) this.device.queue.writeBuffer(this.edges, index * EDGE_BYTES, data as unknown as GPUAllowSharedBufferSource);
+  }
+
+  draw(x: number, y: number, zoom: number, width: number, height: number, color: number[], selected: number[], strokeWidth: number) {
+    if (!this.bind || !this.edges || !width || !height) return;
     const dpr = devicePixelRatio;
     const pw = Math.round(width * dpr);
     const ph = Math.round(height * dpr);
@@ -146,7 +163,7 @@ export class EdgeRenderer {
     const hx = Math.fround(camX);
     const hy = Math.fround(camY);
     const segments = Math.max(4, Math.min(MAX_SEGMENTS, Math.ceil(MAX_SEGMENTS * zoom)));
-    this.data.set([hx, hy, camX - hx, camY - hy, width, height, zoom, segments, ...color, strokeWidth, dpr]);
+    this.data.set([hx, hy, camX - hx, camY - hy, width, height, zoom, segments, ...color, ...selected, strokeWidth, dpr]);
     this.device.queue.writeBuffer(this.uniform, 0, this.data);
     const encoder = this.device.createCommandEncoder();
     const pass = encoder.beginRenderPass({
@@ -154,8 +171,7 @@ export class EdgeRenderer {
     });
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(0, this.bind);
-    pass.setVertexBuffer(0, this.ends);
-    pass.setVertexBuffer(1, this.offsets);
+    pass.setVertexBuffer(0, this.edges);
     pass.draw((segments + 1) * 2, this.count);
     pass.end();
     this.device.queue.submit([encoder.finish()]);
@@ -163,8 +179,7 @@ export class EdgeRenderer {
 
   destroy() {
     this.nodes?.destroy();
-    this.ends?.destroy();
-    this.offsets?.destroy();
+    this.edges?.destroy();
     this.uniform.destroy();
     this.device.destroy();
   }

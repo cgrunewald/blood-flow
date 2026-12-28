@@ -4,27 +4,51 @@ export interface Exports {
   __wasm_call_ctors?(): void;
   blood_alloc(len: number, align: number): number;
   blood_free(ptr: number, len: number): void;
-  bs_new(): bigint;
-  bs_free(h: bigint): void;
-  bs_set_nodes(h: bigint, ptr: number, len: number): void;
-  bs_set_node(h: bigint, i: number, x: number, y: number, w: number, ht: number): void;
-  bs_write_gpu(h: bigint, from: number, to: number, ptr: number, len: number): void;
-  bs_set_view(h: bigint, x: number, y: number, zoom: number): void;
-  bs_set_zoom_range(h: bigint, lo: number, hi: number): void;
-  bs_pan(h: bigint, dx: number, dy: number): void;
-  bs_zoom_at(h: bigint, px: number, py: number, delta: number): void;
-  bs_view(h: bigint, ptr: number, len: number): void;
-  bs_visible(h: bigint, w: number, ht: number, margin: number, ptr: number, len: number): number;
-  bs_drag_begin(h: bigint, ptr: number, len: number): void;
-  bs_drag_to(h: bigint, dx: number, dy: number, ptr: number, len: number): void;
-  bs_edge_offsets(h: bigint, endsPtr: number, endsLen: number, ptr: number, len: number): void;
-  bs_bezier(ax: number, ay: number, sa: number, bx: number, by: number, sb: number, curvature: number, ptr: number, len: number): void;
-  bs_edge_center(ax: number, ay: number, bx: number, by: number, ptr: number, len: number): void;
-  bs_smooth_step(ax: number, ay: number, sa: number, bx: number, by: number, sb: number, radius: number, offset: number, step: number,
+  bf_new(): bigint;
+  bf_free(h: bigint): void;
+  bf_set_nodes(h: bigint, ptr: number, len: number): void;
+  bf_update_nodes(h: bigint, ptr: number, len: number): void;
+  bf_measure(h: bigint, slot: number, w: number, ht: number, ptr: number, len: number): number;
+  bf_borrow_handles(h: bigint, from: number, ptr: number, len: number): void;
+  bf_configure(h: bigint, ptr: number, len: number): void;
+  bf_take_dirty(h: bigint, ptr: number, len: number): number;
+  bf_write_gpu(h: bigint, from: number, to: number, ptr: number, len: number): void;
+  bf_node_rect(h: bigint, slot: number, ptr: number, len: number): void;
+  bf_bounds(h: bigint, slotsPtr: number, slotsLen: number, ptr: number, len: number): number;
+  bf_visible(h: bigint, w: number, ht: number, margin: number, ptr: number, len: number): number;
+  bf_view(h: bigint, ptr: number, len: number): void;
+  bf_set_view(h: bigint, x: number, y: number, zoom: number, w: number, ht: number): void;
+  bf_pan_begin(h: bigint, px: number, py: number): void;
+  bf_pan_to(h: bigint, px: number, py: number, w: number, ht: number): void;
+  bf_pan_by(h: bigint, dx: number, dy: number, w: number, ht: number): number;
+  bf_zoom_by(h: bigint, px: number, py: number, delta: number, w: number, ht: number): void;
+  bf_auto_pan(h: bigint, px: number, py: number, w: number, ht: number, speed: number): number;
+  bf_drag_begin(h: bigint, grabbed: number, only: number, px: number, py: number): number;
+  bf_drag_move(h: bigint, px: number, py: number): number;
+  bf_drag_auto_pan(h: bigint, px: number, py: number, w: number, ht: number, speed: number): number;
+  bf_drag_changes(h: bigint): number;
+  bf_expand_for(h: bigint, ptr: number, len: number): number;
+  bf_nudge(h: bigint, dirX: number, dirY: number, factor: number): number;
+  bf_select_none(h: bigint): number;
+  bf_click_node(h: bigint, slot: number, multi: number, off: number): number;
+  bf_click_edge(h: bigint, slot: number, multi: number): number;
+  bf_select_box(h: bigint, x: number, y: number, w: number, ht: number, partially: number): number;
+  bf_changes(h: bigint, ptr: number, len: number): void;
+  bf_selection_bounds(h: bigint, ptr: number, len: number): number;
+  bf_set_edges(h: bigint, ptr: number, len: number): void;
+  bf_edges_gpu(h: bigint, ptr: number, len: number): void;
+  bf_node_edges_gpu(h: bigint, slot: number, ptr: number, len: number): number;
+  bf_edge_ends(h: bigint, edge: number, ptr: number, len: number): number;
+  bf_visible_edges(h: bigint, w: number, ht: number, margin: number, hostOnly: number, ptr: number, len: number): number;
+  bf_edge_at(h: bigint, px: number, py: number, radius: number): number;
+  bf_closest_handle(h: bigint, px: number, py: number, radius: number, from: number, fromSource: number, fromId: number, ptr: number, len: number): number;
+  bf_bezier(ax: number, ay: number, sa: number, bx: number, by: number, sb: number, curvature: number, ptr: number, len: number): void;
+  bf_edge_center(ax: number, ay: number, bx: number, by: number, ptr: number, len: number): void;
+  bf_smooth_step(ax: number, ay: number, sa: number, bx: number, by: number, sb: number, radius: number, offset: number, step: number,
     centre: number, cx: number, cy: number, ptr: number, len: number): number;
-  bs_fit(x: number, y: number, w: number, h: number, width: number, height: number, minZoom: number, maxZoom: number,
+  bf_fit(x: number, y: number, w: number, h: number, width: number, height: number, minZoom: number, maxZoom: number,
     top: number, right: number, bottom: number, left: number, ptr: number, len: number): void;
-  bs_inside(h: bigint, x: number, y: number, w: number, ht: number, tx: number, ty: number, zoom: number, partially: number, ptr: number, len: number): number;
+  bf_inside(h: bigint, x: number, y: number, w: number, ht: number, tx: number, ty: number, zoom: number, partially: number, selectable: number, ptr: number, len: number): number;
 }
 
 let loading: Promise<Exports> | undefined;
@@ -52,7 +76,7 @@ export class Scratch {
     if (bytes <= this.bytes) return;
     this.free();
     this.ptr = this.e.blood_alloc(bytes, 16) >>> 0;
-    if (!this.ptr) throw new Error('blood-state: out of wasm memory');
+    if (!this.ptr) throw new Error('blood-flow: out of wasm memory');
     this.bytes = bytes;
   }
   f64(n: number) { this.reserve(n * 8); return new Float64Array(this.e.memory.buffer, this.ptr, n); }

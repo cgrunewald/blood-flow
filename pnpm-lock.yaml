@@ -190,10 +190,10 @@ importers:
 
   bench:
     dependencies:
-      '@blood-state/core':
+      '@blood-flow/core':
         specifier: workspace:*
         version: link:../packages/core
-      '@blood-state/react':
+      '@blood-flow/react':
         specifier: workspace:*
         version: link:../packages/react
       '@xyflow/react':
@@ -226,7 +226,7 @@ importers:
 
   packages/react:
     dependencies:
-      '@blood-state/core':
+      '@blood-flow/core':
         specifier: workspace:*
         version: link:../core
       react:

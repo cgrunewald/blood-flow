@@ -1,0 +1,79 @@
+/// The viewport: pan, zoom and their limits. Matches d3-zoom, which React Flow uses.
+namespace bf
+
+@derive(Copy)
+pub struct View {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub zoom: f64 = 1.0
+    pub min: f64 = 0.5
+    pub max: f64 = 2.0
+    pub extent: Extent = EVERYWHERE
+    // The flow point held under the pointer during a pan.
+    pub hold_x: f64 = 0.0
+    pub hold_y: f64 = 0.0
+}
+
+/// Moves the view back inside its extent. If the extent is smaller than the pane, centres it.
+pub fn View.constrain(mut v: View, width: f64, height: f64) {
+    let e: Extent = v.extent
+    if !std.f64.is_finite(e.x1 - e.x0) || !std.f64.is_finite(e.y1 - e.y0) { return }
+    let dx0: f64 = (0.0 - v.x) / v.zoom - e.x0
+    let dx1: f64 = (width - v.x) / v.zoom - e.x1
+    let dy0: f64 = (0.0 - v.y) / v.zoom - e.y0
+    let dy1: f64 = (height - v.y) / v.zoom - e.y1
+    v.x = v.x + pull(dx0, dx1) * v.zoom
+    v.y = v.y + pull(dy0, dy1) * v.zoom
+}
+
+fn pull(lo: f64, hi: f64) -> f64 {
+    if hi > lo { return (lo + hi) / 2.0 }
+    let a: f64 = std.f64.min(0.0, lo)
+    if a != 0.0 { a } else { std.f64.max(0.0, hi) }
+}
+
+pub fn View.to_flow(v: View, px: f64, py: f64) -> Pt { Pt { x: (px - v.x) / v.zoom, y: (py - v.y) / v.zoom } }
+
+pub fn View.hold(mut v: View, px: f64, py: f64) {
+    let p: Pt = v.to_flow(px, py)
+    v.hold_x = p.x
+    v.hold_y = p.y
+}
+
+pub fn View.drag_to(mut v: View, px: f64, py: f64, width: f64, height: f64) {
+    v.x = px - v.hold_x * v.zoom
+    v.y = py - v.hold_y * v.zoom
+    v.constrain(width, height)
+}
+
+/// Pans by screen pixels. Returns whether the view moved.
+pub fn View.pan(mut v: View, dx: f64, dy: f64, width: f64, height: f64) -> bool {
+    let x: f64 = v.x
+    let y: f64 = v.y
+    v.x = v.x + dx
+    v.y = v.y + dy
+    v.constrain(width, height)
+    v.x != x || v.y != y
+}
+
+/// Zooms to `zoom` and keeps the flow point under screen point (`px`, `py`) fixed.
+pub fn View.zoom_to(mut v: View, px: f64, py: f64, zoom: f64, width: f64, height: f64) {
+    let p: Pt = v.to_flow(px, py)
+    v.zoom = clamp(zoom, v.min, v.max)
+    v.x = px - p.x * v.zoom
+    v.y = py - p.y * v.zoom
+    v.constrain(width, height)
+}
+
+fn auto_pan_axis(v: f64, size: f64) -> f64 {
+    let lo: f64 = 40.0
+    let hi: f64 = size - 40.0
+    if v < lo { return clamp(std.f64.abs(v - lo), 1.0, lo) / lo }
+    if v > hi { return 0.0 - clamp(std.f64.abs(v - hi), 1.0, lo) / lo }
+    0.0
+}
+
+/// How far to pan this frame when the pointer is near an edge of the pane.
+pub fn auto_pan(px: f64, py: f64, width: f64, height: f64, speed: f64) -> Pt {
+    Pt { x: auto_pan_axis(px, width) * speed, y: auto_pan_axis(py, height) * speed }
+}

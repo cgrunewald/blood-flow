@@ -1,71 +1,190 @@
 /// Exports for the JavaScript host. A flow is an opaque handle; slices cross as pointer and length.
 /// Exports that fill a caller's buffer take the state out of its handle and put it back, because a
 /// `with_box` callback may not lend that buffer onwards.
-namespace bs
+namespace bf
 
 pub fn root() -> u8 { 0 }
 
-@export("bs_new")
+@export("bf_new")
 pub fn abi_new() -> u64 { std.hot.box_new(Flow.new()) }
 
-@export("bs_free")
+@export("bf_free")
 pub fn abi_free(h: u64) { std.hot.box_drop<Flow>(h) }
 
-@export("bs_set_nodes")
-pub fn abi_set_nodes(h: u64, geo: [f64]) {
-    std.hot.with_box_mut<Flow, ()>(h) { mut f => f.set_nodes(geo) }
+/// Numbers per node row: x, y, width, height, origin x, origin y, z-index, parent, flags, limit
+/// (0 free, 1 within, 2 parent), then the extent and the node's slot before this call, or
+/// 0xffffffff for a new node. Handles follow a node to its new slot.
+pub const NODE_ROW: u64 = 15
+
+fn read_node(r: [f64], o: u64) -> Node {
+    Node {
+        px: r[o], py: r[o + 1], ox: r[o + 4], oy: r[o + 5], z_index: r[o + 6]
+        parent: r[o + 7].to_u32(), flags: r[o + 8].to_u32()
+        limit: if r[o + 9] == 1.0 { Limit.Within } else if r[o + 9] == 2.0 { Limit.Parent } else { Limit.Free }
+        extent: Extent { x0: r[o + 10], y0: r[o + 11], x1: r[o + 12], y1: r[o + 13] }
+    }
 }
 
-@export("bs_set_node")
-pub fn abi_set_node(h: u64, i: u32, x: f64, y: f64, w: f64, ht: f64) {
-    std.hot.with_box_mut<Flow, ()>(h) { mut f => f.set_node(i.to_u64(), x, y, w, ht) }
+/// Replaces every node. Edges must be set again afterwards.
+@export("bf_set_nodes")
+pub fn abi_set_nodes(h: u64, rows: [f64]) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f =>
+        let spans: Vec<Span> = f.spans.clone()
+        let pool: Vec<Handle> = []
+        f.edges.clear()
+        f.clear_nodes()
+        for i in 0..rows.len() / NODE_ROW {
+            let o: u64 = i * NODE_ROW
+            f.push_node(read_node(rows, o), rows[o + 2], rows[o + 3])
+            let before: u32 = rows[o + 14].to_u32()
+            if before != NONE && spans[before.to_u64()].own {
+                let s: Span = spans[before.to_u64()]
+                f.spans[i] = Span { at: pool.len().to_u32(), ..s }
+                for k in 0..s.len.to_u64() { pool.push(f.pool[s.at.to_u64() + k]) }
+            }
+        }
+        f.pool = move pool
+        f.place_all()
+        f.index_edges()
+    }
 }
 
-@export("bs_write_gpu")
+/// Updates some nodes in place. Each row is a slot followed by a node row.
+@export("bf_update_nodes")
+pub fn abi_update_nodes(h: u64, rows: [f64]) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f =>
+        let relink: bool = false
+        for i in 0..rows.len() / (NODE_ROW + 1) {
+            let o: u64 = i * (NODE_ROW + 1)
+            if f.update_node(rows[o].to_u64(), read_node(rows, o + 1), rows[o + 3], rows[o + 4]) { relink = true }
+        }
+        if relink { f.place_all() }
+    }
+}
+
+/// Records a measured size and handles. Handle rows: source (1 or 0), id, side, x, y, width, height.
+/// Returns 1 if the edges at this node must be redrawn.
+@export("bf_measure")
+pub fn abi_measure(h: u64, slot: u32, w: f64, ht: f64, rows: [f64]) -> u32 {
+    std.hot.with_box_mut<Flow, u32>(h) { mut f =>
+        let i: u64 = slot.to_u64()
+        let list: Vec<Handle> = []
+        for k in 0..rows.len() / 7 {
+            let o: u64 = k * 7
+            list.push(Handle {
+                source: rows[o] == 1.0, id: rows[o + 1].to_u32(), side: Side.from_code(rows[o + 2].to_u32())
+                x: rows[o + 3], y: rows[o + 4], w: rows[o + 5], h: rows[o + 6]
+            })
+        }
+        let changed: bool = w != f.w[i] || ht != f.h[i] || !f.same_handles(i, list)
+        f.set_handles(i, list)
+        if w != f.w[i] || ht != f.h[i] { f.set_size(i, w, ht) }
+        if changed { 1 } else { 0 }
+    }
+}
+
+/// Lends the handles of `from`, a measured node, to these nodes until they are measured themselves.
+@export("bf_borrow_handles")
+pub fn abi_borrow_handles(h: u64, from: u32, slots: [u32]) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f =>
+        let s: Span = Span { own: false, ..f.spans[from.to_u64()] }
+        for slot in slots { if !f.spans[slot.to_u64()].own { f.spans[slot.to_u64()] = s } }
+    }
+}
+
+/// Settings: snap (0 or 1), snap x, snap y, elevate, loose, min zoom, max zoom, node extent (4),
+/// view extent (4).
+@export("bf_configure")
+pub fn abi_configure(h: u64, s: [f64]) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f =>
+        f.snap = s[0] == 1.0
+        f.snap_x = s[1]
+        f.snap_y = s[2]
+        f.elevate = s[3] == 1.0
+        f.loose = s[4] == 1.0
+        f.view.min = s[5]
+        f.view.max = s[6]
+        f.node_extent = Extent { x0: s[7], y0: s[8], x1: s[9], y1: s[10] }
+        f.view.extent = Extent { x0: s[11], y0: s[12], x1: s[13], y1: s[14] }
+        f.place_all()
+    }
+}
+
+/// Writes slot, x, y, z for each node that moved since the last call. Returns the count.
+@export("bf_take_dirty")
+pub fn abi_take_dirty(h: u64, mut out: [f64]) -> u32 {
+    let f: Flow = std.hot.box_take<Flow>(h)
+    let n: u64 = f.dirty.len()
+    for k in 0..n {
+        let i: u64 = f.dirty[k].to_u64()
+        out[k * 4] = i.to_f64()
+        out[k * 4 + 1] = f.x[i]
+        out[k * 4 + 2] = f.y[i]
+        out[k * 4 + 3] = f.z[i]
+        f.is_dirty[i] = false
+    }
+    f.dirty.clear()
+    std.hot.box_put<Flow>(h, move f)
+    n.to_u32()
+}
+
+/// Writes 8 numbers per node for the GPU. Each coordinate is split into two `f32`s so that
+/// subtracting the camera in the shader keeps sub-pixel precision far from the origin.
+@export("bf_write_gpu")
 pub fn abi_write_gpu(h: u64, from: u32, to: u32, mut out: [f32]) {
     let f: Flow = std.hot.box_take<Flow>(h)
-    f.write_gpu(from.to_u64(), to.to_u64(), mut out)
+    for i in from.to_u64()..to.to_u64() {
+        let o: u64 = (i - from.to_u64()) * 8
+        let hx: f32 = f.x[i].to_f32()
+        let hy: f32 = f.y[i].to_f32()
+        out[o] = hx
+        out[o + 1] = hy
+        out[o + 2] = (f.x[i] - hx.to_f64()).to_f32()
+        out[o + 3] = (f.y[i] - hy.to_f64()).to_f32()
+        out[o + 4] = f.w[i].to_f32()
+        out[o + 5] = f.h[i].to_f32()
+        out[o + 6] = f.nodes[i].flags.to_f32()
+        out[o + 7] = 0.0
+    }
     std.hot.box_put<Flow>(h, move f)
 }
 
-@export("bs_set_view")
-pub fn abi_set_view(h: u64, x: f64, y: f64, zoom: f64) {
-    std.hot.with_box_mut<Flow, ()>(h) { mut f =>
-        f.tx = x
-        f.ty = y
-        f.zoom = clamp(zoom, f.min_zoom, f.max_zoom)
+/// Writes x, y, width, height, z.
+@export("bf_node_rect")
+pub fn abi_node_rect(h: u64, slot: u32, mut out: [f64]) {
+    let f: Flow = std.hot.box_take<Flow>(h)
+    let i: u64 = slot.to_u64()
+    out[0] = f.x[i]
+    out[1] = f.y[i]
+    out[2] = f.w[i]
+    out[3] = f.h[i]
+    out[4] = f.z[i]
+    std.hot.box_put<Flow>(h, move f)
+}
+
+/// Writes x, y, width, height around these nodes, leaving out hidden ones. Returns how many of them
+/// have no size yet.
+@export("bf_bounds")
+pub fn abi_bounds(h: u64, slots: [u32], mut out: [f64]) -> u32 {
+    let f: Flow = std.hot.box_take<Flow>(h)
+    let b: Extent = NOWHERE
+    let unsized: u32 = 0
+    for s in slots {
+        let i: u64 = s.to_u64()
+        if f.nodes[i].has(HIDDEN) { continue }
+        if f.w[i] == 0.0 || f.h[i] == 0.0 { unsized += 1 }
+        b = b.cover(f.rect(i))
     }
+    std.hot.box_put<Flow>(h, move f)
+    let r: Rect = if b.x0 <= b.x1 { b.to_rect() } else { Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    out[0] = r.x
+    out[1] = r.y
+    out[2] = r.w
+    out[3] = r.h
+    unsized
 }
 
-@export("bs_set_zoom_range")
-pub fn abi_set_zoom_range(h: u64, lo: f64, hi: f64) {
-    std.hot.with_box_mut<Flow, ()>(h) { mut f =>
-        f.min_zoom = lo
-        f.max_zoom = hi
-    }
-}
-
-@export("bs_pan")
-pub fn abi_pan(h: u64, dx: f64, dy: f64) {
-    std.hot.with_box_mut<Flow, ()>(h) { mut f => f.pan(dx, dy) }
-}
-
-@export("bs_zoom_at")
-pub fn abi_zoom_at(h: u64, px: f64, py: f64, delta: f64) {
-    std.hot.with_box_mut<Flow, ()>(h) { mut f => f.zoom_at(px, py, delta) }
-}
-
-/// Writes x, y, zoom.
-@export("bs_view")
-pub fn abi_view(h: u64, mut out: [f64]) {
-    std.hot.with_box<Flow, ()>(h) { f =>
-        out[0] = f.tx
-        out[1] = f.ty
-        out[2] = f.zoom
-    }
-}
-
-@export("bs_visible")
+@export("bf_visible")
 pub fn abi_visible(h: u64, width: f64, height: f64, margin: f64, mut out: [u32]) -> u32 {
     let f: Flow = std.hot.box_take<Flow>(h)
     let n: u32 = f.visible(width, height, margin, mut out).to_u32()
@@ -73,21 +192,242 @@ pub fn abi_visible(h: u64, width: f64, height: f64, margin: f64, mut out: [u32])
     n
 }
 
-@export("bs_drag_begin")
-pub fn abi_drag_begin(h: u64, ids: [u32]) {
-    std.hot.with_box_mut<Flow, ()>(h) { mut f => f.drag_begin(ids) }
+// ── Viewport ──────────────────────────────────────────────────────────────────────────────────
+
+/// Writes x, y, zoom.
+@export("bf_view")
+pub fn abi_view(h: u64, mut out: [f64]) {
+    std.hot.with_box<Flow, ()>(h) { f =>
+        out[0] = f.view.x
+        out[1] = f.view.y
+        out[2] = f.view.zoom
+    }
 }
 
-@export("bs_drag_to")
-pub fn abi_drag_to(h: u64, dx: f64, dy: f64, mut out: [f64]) {
+@export("bf_set_view")
+pub fn abi_set_view(h: u64, x: f64, y: f64, zoom: f64, width: f64, height: f64) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f =>
+        f.view.x = x
+        f.view.y = y
+        f.view.zoom = clamp(zoom, f.view.min, f.view.max)
+        f.view.constrain(width, height)
+    }
+}
+
+@export("bf_pan_begin")
+pub fn abi_pan_begin(h: u64, px: f64, py: f64) { std.hot.with_box_mut<Flow, ()>(h) { mut f => f.view.hold(px, py) } }
+
+@export("bf_pan_to")
+pub fn abi_pan_to(h: u64, px: f64, py: f64, width: f64, height: f64) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f => f.view.drag_to(px, py, width, height) }
+}
+
+@export("bf_pan_by")
+pub fn abi_pan_by(h: u64, dx: f64, dy: f64, width: f64, height: f64) -> u32 {
+    std.hot.with_box_mut<Flow, u32>(h) { mut f => if f.view.pan(dx, dy, width, height) { 1 } else { 0 } }
+}
+
+/// Zooms by `2^delta` around a screen point.
+@export("bf_zoom_by")
+pub fn abi_zoom_by(h: u64, px: f64, py: f64, delta: f64, width: f64, height: f64) {
+    std.hot.with_box_mut<Flow, ()>(h) { mut f => f.view.zoom_to(px, py, f.view.zoom * std.f64.exp2(delta), width, height) }
+}
+
+/// Pans when the pointer is near the pane's edge. Returns 1 if the view moved.
+@export("bf_auto_pan")
+pub fn abi_auto_pan(h: u64, px: f64, py: f64, width: f64, height: f64, speed: f64) -> u32 {
+    std.hot.with_box_mut<Flow, u32>(h) { mut f =>
+        let m: Pt = auto_pan(px, py, width, height, speed)
+        if (m.x != 0.0 || m.y != 0.0) && f.view.pan(m.x, m.y, width, height) { 1 } else { 0 }
+    }
+}
+
+// ── Dragging and selection. Changes are read back with `bf_changes`. ──────────────────────────
+
+/// `grabbed` is a slot, or 0xffffffff for the selection box. Pointer positions are pane pixels.
+@export("bf_drag_begin")
+pub fn abi_drag_begin(h: u64, grabbed: u32, only: u32, px: f64, py: f64) -> u32 {
+    std.hot.with_box_mut<Flow, u32>(h) { mut f =>
+        let p: Pt = f.view.to_flow(px, py)
+        f.drag_begin(grabbed, only != 0, p.x, p.y).to_u32()
+    }
+}
+
+/// Returns 1 if any node moved.
+@export("bf_drag_move")
+pub fn abi_drag_move(h: u64, px: f64, py: f64) -> u32 {
+    std.hot.with_box_mut<Flow, u32>(h) { mut f =>
+        let p: Pt = f.view.to_flow(px, py)
+        if f.drag_move(p.x, p.y) { 1 } else { 0 }
+    }
+}
+
+@export("bf_drag_auto_pan")
+pub fn abi_drag_auto_pan(h: u64, px: f64, py: f64, width: f64, height: f64, speed: f64) -> u32 {
+    std.hot.with_box_mut<Flow, u32>(h) { mut f => f.drag_auto_pan(px, py, width, height, speed) }
+}
+
+@export("bf_drag_changes")
+pub fn abi_drag_changes(h: u64) -> u32 {
+    std.hot.with_box_mut<Flow, u32>(h) { mut f =>
+        f.drag_changes()
+        f.changes.len().to_u32()
+    }
+}
+
+@export("bf_expand_for")
+pub fn abi_expand_for(h: u64, slots: [u32]) -> u32 {
+    std.hot.with_box_mut<Flow, u32>(h) { mut f =>
+        f.expand_for(slots)
+        f.changes.len().to_u32()
+    }
+}
+
+@export("bf_nudge")
+pub fn abi_nudge(h: u64, dir_x: f64, dir_y: f64, factor: f64) -> u32 {
+    std.hot.with_box_mut<Flow, u32>(h) { mut f =>
+        f.nudge(dir_x, dir_y, factor)
+        f.changes.len().to_u32()
+    }
+}
+
+@export("bf_select_none")
+pub fn abi_select_none(h: u64) -> u32 {
+    std.hot.with_box_mut<Flow, u32>(h) { mut f =>
+        f.select_none()
+        f.changes.len().to_u32()
+    }
+}
+
+@export("bf_click_node")
+pub fn abi_click_node(h: u64, slot: u32, multi: u32, off: u32) -> u32 {
+    std.hot.with_box_mut<Flow, u32>(h) { mut f =>
+        f.click_node(slot.to_u64(), multi != 0, off != 0)
+        f.changes.len().to_u32()
+    }
+}
+
+@export("bf_click_edge")
+pub fn abi_click_edge(h: u64, slot: u32, multi: u32) -> u32 {
+    std.hot.with_box_mut<Flow, u32>(h) { mut f =>
+        f.click_edge(slot.to_u64(), multi != 0)
+        f.changes.len().to_u32()
+    }
+}
+
+@export("bf_select_box")
+pub fn abi_select_box(h: u64, x: f64, y: f64, w: f64, ht: f64, partially: u32) -> u32 {
+    std.hot.with_box_mut<Flow, u32>(h) { mut f =>
+        let _ = f.select_box(Rect { x, y, w, h: ht }, partially != 0)
+        f.changes.len().to_u32()
+    }
+}
+
+/// Writes slot, kind, a, b per pending change.
+@export("bf_changes")
+pub fn abi_changes(h: u64, mut out: [f64]) {
     let f: Flow = std.hot.box_take<Flow>(h)
-    f.drag_to(dx, dy, mut out)
+    for k in 0..f.changes.len() {
+        let c: Change = f.changes[k]
+        out[k * 4] = c.slot.to_f64()
+        out[k * 4 + 1] = c.kind.to_f64()
+        out[k * 4 + 2] = c.a
+        out[k * 4 + 3] = c.b
+    }
     std.hot.box_put<Flow>(h, move f)
 }
 
-@export("bs_edge_offsets")
-pub fn abi_edge_offsets(h: u64, ends: [u32], mut out: [f32]) {
+/// Writes x, y, width, height of the selected nodes. Returns how many are selected.
+@export("bf_selection_bounds")
+pub fn abi_selection_bounds(h: u64, mut out: [f64]) -> u32 {
     let f: Flow = std.hot.box_take<Flow>(h)
-    f.edge_offsets(ends, mut out)
+    let r: (Rect, u64) = f.selection_bounds()
+    out[0] = r.0.x
+    out[1] = r.0.y
+    out[2] = r.0.w
+    out[3] = r.0.h
     std.hot.box_put<Flow>(h, move f)
+    r.1.to_u32()
+}
+
+// ── Edges ─────────────────────────────────────────────────────────────────────────────────────
+
+/// Rows: source, target, source handle, target handle (0 = any), kind, flags, colour (0xRRGGBBAA,
+/// 0 = default), width in 1/16 pixels (0 = default).
+@export("bf_set_edges")
+pub fn abi_set_edges(h: u64, rows: [u32]) { std.hot.with_box_mut<Flow, ()>(h) { mut f => f.set_edges(rows) } }
+
+@export("bf_edges_gpu")
+pub fn abi_edges_gpu(h: u64, mut out: [u32]) {
+    let f: Flow = std.hot.box_take<Flow>(h)
+    for k in 0..f.edges.len() { f.edge_gpu(k, k * EDGE_GPU_WORDS, mut out) }
+    std.hot.box_put<Flow>(h, move f)
+}
+
+/// Writes the edge index, then its GPU words, for each edge touching a node. Returns the count.
+@export("bf_node_edges_gpu")
+pub fn abi_node_edges_gpu(h: u64, slot: u32, mut out: [u32]) -> u32 {
+    let f: Flow = std.hot.box_take<Flow>(h)
+    let from: u64 = f.first_edge[slot.to_u64()].to_u64()
+    let to: u64 = f.first_edge[slot.to_u64() + 1].to_u64()
+    let room: u64 = out.len() / (EDGE_GPU_WORDS + 1)
+    let n: u64 = to - from
+    if n <= room {
+        for k in 0..n {
+            let e: u32 = f.touching[from + k]
+            out[k * (EDGE_GPU_WORDS + 1)] = e
+            f.edge_gpu(e.to_u64(), k * (EDGE_GPU_WORDS + 1) + 1, mut out)
+        }
+    }
+    std.hot.box_put<Flow>(h, move f)
+    n.to_u32()
+}
+
+/// Writes source x, y, side, target x, y, side. Returns 0 if the edge can't be drawn.
+@export("bf_edge_ends")
+pub fn abi_edge_ends(h: u64, k: u32, mut out: [f64]) -> u32 {
+    let f: Flow = std.hot.box_take<Flow>(h)
+    let e: Option<Ends> = f.ends(f.edges[k.to_u64()])
+    std.hot.box_put<Flow>(h, move f)
+    let .Some(p) = e else { return 0 }
+    out[0] = p.a.x
+    out[1] = p.a.y
+    out[2] = p.sa.code().to_f64()
+    out[3] = p.b.x
+    out[4] = p.b.y
+    out[5] = p.sb.code().to_f64()
+    1
+}
+
+@export("bf_visible_edges")
+pub fn abi_visible_edges(h: u64, width: f64, height: f64, margin: f64, host_only: u32, mut out: [u32]) -> u32 {
+    let f: Flow = std.hot.box_take<Flow>(h)
+    let n: u32 = f.visible_edges(width, height, margin, host_only != 0, mut out).to_u32()
+    std.hot.box_put<Flow>(h, move f)
+    n
+}
+
+@export("bf_edge_at")
+pub fn abi_edge_at(h: u64, px: f64, py: f64, radius: f64) -> u32 {
+    std.hot.with_box<Flow, u32>(h) { f => f.edge_at(f.view.to_flow(px, py), radius) }
+}
+
+/// Finds a handle near a pane point. Writes slot, source (1 or 0), id, side, centre x, centre y.
+@export("bf_closest_handle")
+pub fn abi_closest_handle(h: u64, px: f64, py: f64, radius: f64, from: u32, from_source: u32, from_id: u32, mut out: [f64]) -> u32 {
+    let f: Flow = std.hot.box_take<Flow>(h)
+    let found: u32 = 0
+    if f.closest_handle(f.view.to_flow(px, py), radius, from, from_source != 0, from_id) is .Some(r) {
+        let i: u64 = r.0.to_u64()
+        let k: Handle = f.pool[r.1]
+        out[0] = i.to_f64()
+        out[1] = if k.source { 1.0 } else { 0.0 }
+        out[2] = k.id.to_f64()
+        out[3] = k.side.code().to_f64()
+        out[4] = f.x[i] + k.x + k.w / 2.0
+        out[5] = f.y[i] + k.y + k.h / 2.0
+        found = 1
+    }
+    std.hot.box_put<Flow>(h, move f)
+    found
 }

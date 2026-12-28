@@ -1,0 +1,219 @@
+/// Edges and handles: where edges attach, which one is under the pointer, and which handle is near.
+namespace bf
+
+pub const KIND_BEZIER: u32 = 0
+pub const KIND_STRAIGHT: u32 = 1
+pub const KIND_STEP: u32 = 2
+pub const KIND_SMOOTH: u32 = 3
+/// Drawn by the host, so skipped by the GPU.
+pub const EDGE_HOST_DRAWN: u32 = 32
+
+@derive(Copy)
+pub struct Ends { pub a: Pt, pub sa: Side, pub b: Pt, pub sb: Side }
+
+pub fn Flow.set_edges(mut f: Flow, rows: [u32]) {
+    f.edges.clear()
+    for e in 0..rows.len() / 8 {
+        let o: u64 = e * 8
+        f.edges.push(Edge { s: rows[o], t: rows[o + 1], sh: rows[o + 2], th: rows[o + 3], kind: rows[o + 4], flags: rows[o + 5], color: rows[o + 6], width: rows[o + 7] })
+    }
+    f.index_edges()
+}
+
+/// Rebuilds the node-to-edges index with a counting sort.
+pub fn Flow.index_edges(mut f: Flow) {
+    let n: u64 = f.nodes.len()
+    let start: Vec<u32> = Vec.filled<u32>(n + 1, 0)
+    for e in f.edges {
+        start[e.s.to_u64() + 1] += 1
+        if e.t != e.s { start[e.t.to_u64() + 1] += 1 }
+    }
+    for i in 0..n { start[i + 1] += start[i] }
+    let list: Vec<u32> = Vec.filled<u32>(start[n].to_u64(), 0)
+    let at: Vec<u32> = start.clone()
+    for k in 0..f.edges.len() {
+        let e: Edge = f.edges[k]
+        list[at[e.s.to_u64()].to_u64()] = k.to_u32()
+        at[e.s.to_u64()] += 1
+        if e.t != e.s {
+            list[at[e.t.to_u64()].to_u64()] = k.to_u32()
+            at[e.t.to_u64()] += 1
+        }
+    }
+    f.first_edge = move start
+    f.touching = move list
+}
+
+/// The point where an edge meets a handle: the middle of the handle's outer side.
+pub fn Handle.anchor(h: Handle, x: f64, y: f64) -> Pt {
+    let hx: f64 = h.x + x
+    let hy: f64 = h.y + y
+    match h.side {
+        .Top => Pt { x: hx + h.w / 2.0, y: hy }
+        .Right => Pt { x: hx + h.w, y: hy + h.h / 2.0 }
+        .Bottom => Pt { x: hx + h.w / 2.0, y: hy + h.h }
+        .Left => Pt { x: hx, y: hy + h.h / 2.0 }
+    }
+}
+
+/// The handle an edge uses. A node that was never measured is assumed to have a source handle at
+/// the bottom centre and a target handle at the top centre.
+fn Flow.edge_handle(f: Flow, slot: u32, id: u32, source: bool) -> Option<Handle> {
+    let i: u64 = slot.to_u64()
+    if !f.spans[i].own && f.spans[i].len == 0 {
+        if f.w[i] == 0.0 || f.h[i] == 0.0 { return .None }
+        return .Some(Handle {
+            source, id, side: if source { Side.Bottom } else { Side.Top }
+            x: f.w[i] / 2.0, y: if source { f.h[i] } else { 0.0 }, w: 0.0, h: 0.0
+        })
+    }
+    for pass in 0..2u64 {
+        if pass == 1 && (source || !f.loose) { break }
+        for k in f.spans[i].at.to_u64()..f.spans[i].end() {
+            let h: Handle = f.pool[k]
+            if h.source == (source || pass == 1) && (id == 0 || h.id == id) { return .Some(h) }
+        }
+    }
+    .None
+}
+
+pub fn Flow.ends(f: Flow, e: Edge) -> Option<Ends> {
+    if f.nodes[e.s.to_u64()].has(HIDDEN) || f.nodes[e.t.to_u64()].has(HIDDEN) || e.flags & HIDDEN != 0 { return .None }
+    let .Some(s) = f.edge_handle(e.s, e.sh, true) else { return .None }
+    let .Some(t) = f.edge_handle(e.t, e.th, false) else { return .None }
+    let i: u64 = e.s.to_u64()
+    let j: u64 = e.t.to_u64()
+    .Some(Ends { a: s.anchor(f.x[i], f.y[i]), sa: s.side, b: t.anchor(f.x[j], f.y[j]), sb: t.side })
+}
+
+pub const EDGE_GPU_WORDS: u64 = 8
+
+/// Writes edge `k` for the GPU: nodes, style bits, then both anchors relative to their nodes.
+/// Style bits: source side, target side (2 bits each), straight, selected, skip, then from bit 8
+/// the width in 1/16 pixels (0 = default).
+pub fn Flow.edge_gpu(f: Flow, k: u64, at: u64, mut out: [u32]) {
+    let e: Edge = f.edges[k]
+    out[at] = e.s
+    out[at + 1] = e.t
+    out[at + 3] = e.color
+    let skip: bool = e.flags & EDGE_HOST_DRAWN != 0 || e.kind > KIND_STRAIGHT
+    match f.ends(e) {
+        .Some(p) => {
+            let i: u64 = e.s.to_u64()
+            let j: u64 = e.t.to_u64()
+            out[at + 2] = p.sa.code() | (p.sb.code() << 2) | (e.kind << 4) | ((e.flags & SELECTED) << 5) | (if skip { 64 } else { 0 }) | (e.width << 8)
+            out[at + 4] = std.f32.to_bits((p.a.x - f.x[i]).to_f32())
+            out[at + 5] = std.f32.to_bits((p.a.y - f.y[i]).to_f32())
+            out[at + 6] = std.f32.to_bits((p.b.x - f.x[j]).to_f32())
+            out[at + 7] = std.f32.to_bits((p.b.y - f.y[j]).to_f32())
+        }
+        .None => {
+            out[at + 2] = 64
+            for c in 4..8 { out[at + c] = 0 }
+        }
+    }
+}
+
+/// Edges whose nodes' joint bounds overlap the screen, in order.
+pub fn Flow.visible_edges(f: Flow, width: f64, height: f64, margin: f64, host_only: bool, mut out: [u32]) -> u64 {
+    let v: View = f.view
+    let pane: Rect = Rect {
+        x: (0.0 - margin - v.x) / v.zoom, y: (0.0 - margin - v.y) / v.zoom
+        w: (width + margin * 2.0) / v.zoom, h: (height + margin * 2.0) / v.zoom
+    }
+    let n: u64 = 0
+    for k in 0..f.edges.len() {
+        let e: Edge = f.edges[k]
+        if host_only && e.flags & EDGE_HOST_DRAWN == 0 && e.kind <= KIND_STRAIGHT { continue }
+        if e.flags & HIDDEN != 0 { continue }
+        let s: Rect = f.rect(e.s.to_u64())
+        let b: Rect = Extent { x0: s.x, y0: s.y, x1: s.x + s.w, y1: s.y + s.h }.cover(f.rect(e.t.to_u64())).to_rect()
+        let box: Rect = Rect { x: b.x, y: b.y, w: if b.w == 0.0 { 1.0 } else { b.w }, h: if b.h == 0.0 { 1.0 } else { b.h } }
+        if overlap_area(pane, box) > 0.0 {
+            out[n] = k.to_u32()
+            n += 1
+        }
+    }
+    n
+}
+
+fn segment_distance(p: Pt, a: Pt, b: Pt) -> f64 {
+    let dx: f64 = b.x - a.x
+    let dy: f64 = b.y - a.y
+    let len: f64 = dx * dx + dy * dy
+    let t: f64 = if len == 0.0 { 0.0 } else { clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len, 0.0, 1.0) }
+    distance(p, Pt { x: a.x + dx * t, y: a.y + dy * t })
+}
+
+fn edge_distance(p: Pt, e: Ends, kind: u32) -> f64 {
+    if kind == KIND_STRAIGHT { return segment_distance(p, e.a, e.b) }
+    let best: f64 = std.f64.INFINITY
+    if kind == KIND_BEZIER {
+        let c: (Pt, Pt, Label) = bezier(e.a, e.sa, e.b, e.sb, 0.25)
+        let from: Pt = e.a
+        for i in 1..=24 {
+            let t: f64 = i.to_f64() / 24.0
+            let u: f64 = 1.0 - t
+            let k0: f64 = u * u * u
+            let k1: f64 = 3.0 * u * u * t
+            let k2: f64 = 3.0 * u * t * t
+            let k3: f64 = t * t * t
+            let to: Pt = Pt {
+                x: k0 * e.a.x + k1 * c.0.x + k2 * c.1.x + k3 * e.b.x
+                y: k0 * e.a.y + k1 * c.0.y + k2 * c.1.y + k3 * e.b.y
+            }
+            best = std.f64.min(best, segment_distance(p, from, to))
+            from = to
+        }
+        return best
+    }
+    let s: (Vec<Pt>, Label) = step_points(e.a, e.sa, e.b, e.sb, StepOptions { center_x: .None, center_y: .None, offset: 20.0, step: 0.5 })
+    for i in 1..s.0.len() { best = std.f64.min(best, segment_distance(p, s.0[i - 1], s.0[i])) }
+    best
+}
+
+/// The topmost edge within `radius` of flow point `p`, or `NONE`.
+pub fn Flow.edge_at(f: Flow, p: Pt, radius: f64) -> u32 {
+    for r in 0..f.edges.len() {
+        let k: u64 = f.edges.len() - 1 - r
+        let e: Edge = f.edges[k]
+        let .Some(q) = f.ends(e) else { continue }
+        // Curves can bulge past their ends by up to about half their length, or 25 * sqrt(length).
+        let span: f64 = std.f64.abs(q.a.x - q.b.x) + std.f64.abs(q.a.y - q.b.y)
+        let slack: f64 = radius + 20.0 + std.f64.max(span * 0.5, 6.25 * std.f64.sqrt(span))
+        let near: bool = p.x > std.f64.min(q.a.x, q.b.x) - slack && p.x < std.f64.max(q.a.x, q.b.x) + slack
+            && p.y > std.f64.min(q.a.y, q.b.y) - slack && p.y < std.f64.max(q.a.y, q.b.y) + slack
+        if near && edge_distance(p, q, e.kind) <= radius { return k.to_u32() }
+    }
+    NONE
+}
+
+/// The handle closest to `p` within `radius`, skipping the one the connection came from. When
+/// several are equally close, prefers the opposite type. Returns its node and pool index.
+pub fn Flow.closest_handle(f: Flow, p: Pt, radius: f64, from: u32, from_source: bool, from_id: u32) -> Option<(u32, u64)> {
+    let reach: f64 = radius + 250.0
+    let area: Rect = Rect { x: p.x - reach, y: p.y - reach, w: reach * 2.0, h: reach * 2.0 }
+    let best: Option<(u32, u64)> = .None
+    let least: f64 = std.f64.INFINITY
+    let best_opposite: bool = false
+    for i in 0..f.nodes.len() {
+        if f.spans[i].len == 0 || overlap_area(area, f.rect(i)) <= 0.0 { continue }
+        // Sources first, then targets, as React Flow stores them.
+        for pass in 0..2u64 {
+            for k in f.spans[i].at.to_u64()..f.spans[i].end() {
+                let h: Handle = f.pool[k]
+                if h.source != (pass == 0) { continue }
+                if i.to_u32() == from && h.source == from_source && h.id == from_id { continue }
+                let d: f64 = distance(Pt { x: f.x[i] + h.x + h.w / 2.0, y: f.y[i] + h.y + h.h / 2.0 }, p)
+                if d > radius { continue }
+                let opposite: bool = h.source != from_source
+                if d < least || (d == least && opposite && !best_opposite) {
+                    least = d
+                    best = .Some((i.to_u32(), k))
+                    best_opposite = opposite
+                }
+            }
+        }
+    }
+    best
+}

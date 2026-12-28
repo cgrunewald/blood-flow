@@ -1,6 +1,6 @@
 /// Edge paths and viewport math. Ported from @xyflow/system 1.0.2 (MIT, see THIRD-PARTY-NOTICES.md),
 /// keeping its order of operations so that results are equal bit for bit.
-namespace bs
+namespace bf
 
 @derive(Copy, Eq)
 pub enum Side { Left, Top, Right, Bottom }
@@ -16,6 +16,15 @@ pub fn Side.from_code(c: u32) -> Side {
 
 @derive(Copy, Eq)
 pub struct Pt { pub x: f64, pub y: f64 }
+
+pub fn Side.code(s: Side) -> u32 {
+    match s {
+        .Left => 0
+        .Top => 1
+        .Right => 2
+        .Bottom => 3
+    }
+}
 
 fn Side.dir(s: Side) -> Pt {
     match s {
@@ -215,11 +224,13 @@ pub fn overlap_area(a: Rect, b: Rect) -> f64 {
 }
 
 /// Writes the nodes inside a screen rectangle under the view (`tx`, `ty`, `zoom`). With
-/// `partially`, touching is enough. Like React Flow, a node without a size always counts.
-pub fn Flow.inside(f: Flow, r: Rect, tx: f64, ty: f64, zoom: f64, partially: bool, mut out: [u32]) -> u64 {
+/// `partially`, touching is enough. Like React Flow, a node without a size always counts. Hidden
+/// nodes never do. With `selectable`, neither do nodes that can't be selected.
+pub fn Flow.inside(f: Flow, r: Rect, tx: f64, ty: f64, zoom: f64, partially: bool, selectable: bool, mut out: [u32]) -> u64 {
     let pane: Rect = Rect { x: (r.x - tx) / zoom, y: (r.y - ty) / zoom, w: r.w / zoom, h: r.h / zoom }
     let n: u64 = 0
     for i in 0..f.x.len() {
+        if f.nodes[i].has(HIDDEN) || (selectable && !f.nodes[i].has(SELECTABLE)) { continue }
         let node: Rect = Rect { x: f.x[i], y: f.y[i], w: f.w[i], h: f.h[i] }
         let over: f64 = overlap_area(pane, node)
         if (partially && over > 0.0) || over >= node.w * node.h {

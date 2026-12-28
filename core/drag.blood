@@ -1,0 +1,273 @@
+/// Dragging nodes. Follows @xyflow/system's XYDrag (MIT, see THIRD-PARTY-NOTICES.md). A drag never
+/// moves nodes itself: it reports where they should go, and the app decides.
+namespace bf
+
+@derive(Copy)
+pub struct DragItem {
+    pub slot: u32
+    // Pointer minus node corner when the drag began.
+    pub dx: f64
+    pub dy: f64
+    // Latest position, relative to parent and origin.
+    pub px: f64
+    pub py: f64
+    // Latest absolute corner.
+    pub x: f64
+    pub y: f64
+}
+
+pub struct Drag {
+    pub items: Vec<DragItem>
+    pub moved: bool = false
+}
+
+fn Flow.parent_selected(f: Flow, i: u64) -> bool {
+    let p: u32 = f.nodes[i].parent
+    while p != NONE {
+        if f.nodes[p.to_u64()].has(SELECTED) { return true }
+        p = f.nodes[p.to_u64()].parent
+    }
+    false
+}
+
+/// Starts a drag at flow point (`x`, `y`). `grabbed` is the node under the pointer, or `NONE` for
+/// the selection box. With `only`, the rest of the selection stays put. Returns the node count.
+pub fn Flow.drag_begin(mut f: Flow, grabbed: u32, only: bool, x: f64, y: f64) -> u64 {
+    f.drag.items.clear()
+    f.drag.moved = false
+    for i in 0..f.nodes.len() {
+        let n: Node = f.nodes[i]
+        let slot: u32 = i.to_u32()
+        let dragged: bool = slot == grabbed || (!only && n.has(SELECTED))
+        // A child of a selected parent moves with its parent.
+        if dragged && n.has(DRAGGABLE) && (only || !f.parent_selected(i)) {
+            f.drag.items.push(DragItem { slot, dx: x - f.x[i], dy: y - f.y[i], px: n.px, py: n.py, x: f.x[i], y: f.y[i] })
+        }
+    }
+    f.drag.items.len()
+}
+
+/// The region a node may occupy, in absolute coordinates. `.None` means anywhere.
+fn Flow.limits(f: Flow, i: u64, shared: Extent) -> Option<Extent> {
+    let n: Node = f.nodes[i]
+    match n.limit {
+        .Free => .Some(shared)
+        .Within => {
+            if n.parent == NONE { return .Some(n.extent) }
+            let p: u64 = n.parent.to_u64()
+            .Some(n.extent.shift(f.x[p], f.y[p]))
+        }
+        .Parent => {
+            if n.has(EXPAND_PARENT) || n.parent == NONE { return .None }
+            let r: Rect = f.rect(n.parent.to_u64())
+            if r.w == 0.0 || r.h == 0.0 { return .None }
+            .Some(Extent { x0: r.x, y0: r.y, x1: r.x + r.w, y1: r.y + r.h })
+        }
+    }
+}
+
+/// Bounds of all dragged nodes at their latest positions.
+fn Flow.drag_box(f: Flow) -> Extent {
+    let b: Extent = NOWHERE
+    for it in f.drag.items {
+        let i: u64 = it.slot.to_u64()
+        b = b.cover(Rect { x: it.x, y: it.y, w: f.w[i], h: f.h[i] })
+    }
+    b
+}
+
+/// The flow-wide extent for one dragged node. In a group it shrinks so that the whole group stops
+/// together at the border instead of collapsing against it.
+fn Flow.shared_extent(f: Flow, it: DragItem, group: Extent) -> Extent {
+    let e: Extent = f.node_extent
+    if f.drag.items.len() < 2 { return e }
+    let i: u64 = it.slot.to_u64()
+    Extent {
+        x0: it.x - group.x0 + e.x0
+        y0: it.y - group.y0 + e.y0
+        x1: it.x + f.w[i] - group.x1 + e.x1
+        y1: it.y + f.h[i] - group.y1 + e.y1
+    }
+}
+
+fn snap_to(v: f64, grid: f64) -> f64 { grid * js_round(v / grid) }
+
+/// The position to report for a node whose absolute corner should be `p`.
+fn Flow.relative(f: Flow, i: u64, p: Pt) -> Pt {
+    let n: Node = f.nodes[i]
+    let base: Pt = if n.parent == NONE { Pt { x: 0.0, y: 0.0 } } else { Pt { x: f.x[n.parent.to_u64()], y: f.y[n.parent.to_u64()] } }
+    Pt { x: p.x - base.x + f.w[i] * n.ox, y: p.y - base.y + f.h[i] * n.oy }
+}
+
+/// Moves the dragged nodes with the pointer at flow point (`x`, `y`). Returns whether any moved.
+pub fn Flow.drag_move(mut f: Flow, x: f64, y: f64) -> bool {
+    let count: u64 = f.drag.items.len()
+    if count == 0 { return false }
+    let group: Extent = f.drag_box()
+    let first: DragItem = f.drag.items[0]
+    // A group shares one snap offset, so the distances between its nodes are kept.
+    let off_x: f64 = snap_to(x - first.dx, f.snap_x) - (x - first.dx)
+    let off_y: f64 = snap_to(y - first.dy, f.snap_y) - (y - first.dy)
+    let changed: bool = false
+    for k in 0..count {
+        let it: DragItem = f.drag.items[k]
+        let i: u64 = it.slot.to_u64()
+        let p: Pt = Pt { x: x - it.dx, y: y - it.dy }
+        if f.snap {
+            p = if count > 1 {
+                Pt { x: js_round(p.x + off_x), y: js_round(p.y + off_y) }
+            } else {
+                Pt { x: snap_to(p.x, f.snap_x), y: snap_to(p.y, f.snap_y) }
+            }
+        }
+        if f.limits(i, f.shared_extent(it, group)) is .Some(e) { p = e.clamp(p, f.w[i], f.h[i]) }
+        let r: Pt = f.relative(i, p)
+        if r.x != it.px || r.y != it.py { changed = true }
+        f.drag.items[k] = DragItem { px: r.x, py: r.y, x: p.x, y: p.y, ..it }
+    }
+    if changed { f.drag.moved = true }
+    changed
+}
+
+/// Pans when the pointer is near the pane's edge and carries the dragged nodes along. Does nothing
+/// once every dragged node is held at a border. Returns 1 if the view moved, plus 2 if nodes did.
+pub fn Flow.drag_auto_pan(mut f: Flow, px: f64, py: f64, width: f64, height: f64, speed: f64) -> u32 {
+    let m: Pt = auto_pan(px, py, width, height, speed)
+    if m.x == 0.0 && m.y == 0.0 { return 0 }
+    let group: Extent = f.drag_box()
+    let can_x: bool = m.x == 0.0
+    let can_y: bool = m.y == 0.0
+    for it in f.drag.items {
+        let i: u64 = it.slot.to_u64()
+        match f.limits(i, f.shared_extent(it, group)) {
+            .None => {
+                can_x = true
+                can_y = true
+            }
+            .Some(e) => {
+                if (if m.x > 0.0 { it.x > e.x0 } else { it.x < e.x1 - f.w[i] }) { can_x = true }
+                if (if m.y > 0.0 { it.y > e.y0 } else { it.y < e.y1 - f.h[i] }) { can_y = true }
+            }
+        }
+    }
+    let dx: f64 = if can_x { m.x } else { 0.0 }
+    let dy: f64 = if can_y { m.y } else { 0.0 }
+    if dx == 0.0 && dy == 0.0 { return 0 }
+    if !f.view.pan(dx, dy, width, height) { return 0 }
+    let p: Pt = f.view.to_flow(px, py)
+    if f.drag_move(p.x, p.y) { 3 } else { 1 }
+}
+
+/// Lists the position changes of the current drag, then any parents that must grow.
+pub fn Flow.drag_changes(mut f: Flow) {
+    f.changes.clear()
+    let grown: Vec<Growth> = []
+    for it in f.drag.items {
+        let i: u64 = it.slot.to_u64()
+        let expand: bool = f.nodes[i].has(EXPAND_PARENT) && f.nodes[i].parent != NONE
+        let px: f64 = if expand { std.f64.max(0.0, it.px) } else { it.px }
+        let py: f64 = if expand { std.f64.max(0.0, it.py) } else { it.py }
+        f.changes.push(Change { slot: it.slot, kind: CHANGE_POSITION, a: px, b: py })
+        if expand { grow(mut grown, f.nodes[i].parent, Rect { x: it.x, y: it.y, w: f.w[i], h: f.h[i] }, f.rect(f.nodes[i].parent.to_u64())) }
+    }
+    f.push_growth(grown)
+}
+
+@derive(Copy)
+struct Growth { parent: u32, area: Extent }
+
+fn grow(mut grown: Vec<Growth>, parent: u32, child: Rect, current: Rect) {
+    for k in 0..grown.len() {
+        if grown[k].parent == parent {
+            grown[k].area = grown[k].area.cover(child)
+            return
+        }
+    }
+    let start: Extent = Extent { x0: current.x, y0: current.y, x1: current.x + current.w, y1: current.y + current.h }
+    grown.push(Growth { parent, area: start.cover(child) })
+}
+
+/// Lists the changes for parents that must grow around these newly measured nodes.
+pub fn Flow.expand_for(mut f: Flow, slots: [u32]) {
+    f.changes.clear()
+    let grown: Vec<Growth> = []
+    for s in slots {
+        let n: Node = f.nodes[s.to_u64()]
+        if n.has(EXPAND_PARENT) && n.parent != NONE { grow(mut grown, n.parent, f.rect(s.to_u64()), f.rect(n.parent.to_u64())) }
+    }
+    f.push_growth(grown)
+}
+
+fn Flow.is_dragged(f: Flow, slot: u32) -> bool {
+    for it in f.drag.items { if it.slot == slot { return true } }
+    false
+}
+
+fn Flow.push_growth(mut f: Flow, grown: Vec<Growth>) {
+    for g in grown {
+        let p: u64 = g.parent.to_u64()
+        let n: Node = f.nodes[p]
+        let r: Rect = g.area.to_rect()
+        let dx: f64 = if r.x < f.x[p] { js_round(std.f64.abs(f.x[p] - r.x)) } else { 0.0 }
+        let dy: f64 = if r.y < f.y[p] { js_round(std.f64.abs(f.y[p] - r.y)) } else { 0.0 }
+        let w: f64 = std.f64.max(f.w[p], js_round(r.w))
+        let h: f64 = std.f64.max(f.h[p], js_round(r.h))
+        let shift_w: f64 = (w - f.w[p]) * n.ox
+        let shift_h: f64 = (h - f.h[p]) * n.oy
+        if dx > 0.0 || dy > 0.0 || shift_w != 0.0 || shift_h != 0.0 {
+            f.changes.push(Change { slot: g.parent, kind: CHANGE_POSITION, a: n.px - dx + shift_w, b: n.py - dy + shift_h })
+            // The other children keep their place on screen.
+            let c: u32 = n.child
+            let kids: Vec<u32> = []
+            while c != NONE {
+                kids.push(c)
+                c = f.nodes[c.to_u64()].next
+            }
+            for k in 0..kids.len() {
+                let kid: u32 = kids[kids.len() - 1 - k]
+                if !f.is_dragged(kid) {
+                    let m: Node = f.nodes[kid.to_u64()]
+                    f.changes.push(Change { slot: kid, kind: CHANGE_POSITION, a: m.px + dx, b: m.py + dy })
+                }
+            }
+        }
+        if f.w[p] < r.w || f.h[p] < r.h || dx != 0.0 || dy != 0.0 {
+            f.changes.push(Change {
+                slot: g.parent
+                kind: CHANGE_SIZE
+                a: w + (if dx != 0.0 { n.ox * dx - shift_w } else { 0.0 })
+                b: h + (if dy != 0.0 { n.oy * dy - shift_h } else { 0.0 })
+            })
+        }
+    }
+}
+
+/// Lists the changes for moving the selection with the arrow keys.
+pub fn Flow.nudge(mut f: Flow, dir_x: f64, dir_y: f64, factor: f64) {
+    let dx: f64 = dir_x * (if f.snap { f.snap_x } else { 5.0 }) * factor
+    let dy: f64 = dir_y * (if f.snap { f.snap_y } else { 5.0 }) * factor
+    f.drag.items.clear()
+    // Later nodes see the new positions of earlier ones, so a parent can carry its child. The
+    // originals are restored below, because only the app moves nodes.
+    let before: Vec<Pt> = []
+    for i in 0..f.nodes.len() {
+        let n: Node = f.nodes[i]
+        if n.has(SELECTED) && n.has(DRAGGABLE) {
+            let p: Pt = Pt { x: f.x[i] + dx, y: f.y[i] + dy }
+            if f.snap { p = Pt { x: snap_to(p.x, f.snap_x), y: snap_to(p.y, f.snap_y) } }
+            if f.limits(i, f.node_extent) is .Some(e) { p = e.clamp(p, f.w[i], f.h[i]) }
+            let r: Pt = f.relative(i, p)
+            before.push(Pt { x: f.x[i], y: f.y[i] })
+            f.x[i] = p.x
+            f.y[i] = p.y
+            f.drag.items.push(DragItem { slot: i.to_u32(), dx: 0.0, dy: 0.0, px: r.x, py: r.y, x: p.x, y: p.y })
+        }
+    }
+    for k in 0..before.len() {
+        let i: u64 = f.drag.items[k].slot.to_u64()
+        f.x[i] = before[k].x
+        f.y[i] = before[k].y
+    }
+    f.drag_changes()
+    f.drag.items.clear()
+}

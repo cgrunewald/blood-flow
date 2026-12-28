@@ -3,7 +3,7 @@ import { launch } from './browser.mjs';
 const out = process.argv[2];
 const server = await preview({ preview: { port: 4199, strictPort: true } });
 const { browser, page } = await launch();
-for (const lib of ['rf', 'bs']) {
+for (const lib of ['rf', 'bf']) {
   await page.goto(`http://localhost:4199/?lib=${lib}&n=1000&zoom=1&visible=1`);
   await page.waitForSelector('.react-flow__node');
   await page.waitForTimeout(500);

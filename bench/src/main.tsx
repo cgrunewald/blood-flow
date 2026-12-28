@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client';
 const q = new URLSearchParams(location.search);
 const sync = q.get('sync');
-const { App } = sync ? { App: (await import('./sync')).App as any } : q.get('lib') === 'bs' ? await import('./bs') : await import('./rf');
+const { App } = q.get('interact') ? { App: (await import('./interact')).App as any } : sync ? { App: (await import('./sync')).App as any } : q.get('lib') === 'bf' ? await import('./bf') : await import('./rf');
 const frames: number[] = [];
 let on = false;
 let last = 0;

@@ -1,0 +1,67 @@
+/// Selection. Every function lists the changes to report and leaves the state alone.
+namespace bf
+
+fn Flow.want_node(mut f: Flow, i: u64, on: bool) {
+    if f.nodes[i].has(SELECTED) != on {
+        f.changes.push(Change { slot: i.to_u32(), kind: CHANGE_SELECT, a: if on { 1.0 } else { 0.0 }, b: 0.0 })
+    }
+}
+
+fn Flow.want_edge(mut f: Flow, i: u64, on: bool) {
+    if (f.edges[i].flags & SELECTED != 0) != on {
+        f.changes.push(Change { slot: i.to_u32(), kind: CHANGE_EDGE_SELECT, a: if on { 1.0 } else { 0.0 }, b: 0.0 })
+    }
+}
+
+pub fn Flow.select_none(mut f: Flow) {
+    f.changes.clear()
+    for i in 0..f.nodes.len() { f.want_node(i, false) }
+    for i in 0..f.edges.len() { f.want_edge(i, false) }
+}
+
+/// A click on a node. With `multi`, toggles it. With `off`, deselects it.
+pub fn Flow.click_node(mut f: Flow, slot: u64, multi: bool, off: bool) {
+    f.changes.clear()
+    if f.nodes[slot].has(SELECTED) {
+        if off || multi { f.want_node(slot, false) }
+        return
+    }
+    if multi {
+        f.want_node(slot, true)
+        return
+    }
+    for i in 0..f.nodes.len() { f.want_node(i, i == slot) }
+    for i in 0..f.edges.len() { f.want_edge(i, false) }
+}
+
+pub fn Flow.click_edge(mut f: Flow, slot: u64, multi: bool) {
+    f.changes.clear()
+    if multi {
+        f.want_edge(slot, f.edges[slot].flags & SELECTED == 0)
+        return
+    }
+    if f.edges[slot].flags & SELECTED != 0 { return }
+    for i in 0..f.edges.len() { f.want_edge(i, i == slot) }
+    for i in 0..f.nodes.len() { f.want_node(i, false) }
+}
+
+/// Selects the nodes in a screen rectangle, and the edges touching them. Returns the node count.
+pub fn Flow.select_box(mut f: Flow, r: Rect, partially: bool) -> u64 {
+    f.changes.clear()
+    let v: View = f.view
+    let hit: Vec<u32> = Vec.filled<u32>(f.nodes.len(), 0)
+    let n: u64 = f.inside(r, v.x, v.y, v.zoom, partially, true, mut hit)
+    let node_on: Vec<bool> = Vec.filled<bool>(f.nodes.len(), false)
+    let edge_on: Vec<bool> = Vec.filled<bool>(f.edges.len(), false)
+    for k in 0..n {
+        let i: u64 = hit[k].to_u64()
+        node_on[i] = true
+        for a in f.first_edge[i]..f.first_edge[i + 1] {
+            let e: u64 = f.touching[a.to_u64()].to_u64()
+            if f.edges[e].flags & SELECTABLE != 0 { edge_on[e] = true }
+        }
+    }
+    for i in 0..f.nodes.len() { f.want_node(i, node_on[i]) }
+    for i in 0..f.edges.len() { f.want_edge(i, edge_on[i]) }
+    n
+}

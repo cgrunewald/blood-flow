@@ -1,4 +1,4 @@
-# blood-state: a React Flow replacement in Blood, WebAssembly and WebGPU
+# blood-flow: a React Flow replacement in Blood, WebAssembly and WebGPU
 
 Status, 2026-12-28: milestones 0 and 1 are done and milestone 2 has started. See [Progress](#12-progress).
 
@@ -95,7 +95,7 @@ After warm-up, a frame should allocate nothing. Blood can enforce this in tests 
 ## 4. Structure
 
 ```
-blood-state/
+blood-flow/
   workspace.blood          compiler pinned to 0.0.25
   core/                    Blood, no imports or capabilities
     graph/                 slots, columns, parents, connections

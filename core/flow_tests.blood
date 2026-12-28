@@ -1,50 +1,124 @@
-namespace bs
+namespace bf
 
-test "zoom keeps the point under the cursor fixed" {
-    let f: Flow = Flow.new()
-    f.pan(30.0, -12.0)
-    f.zoom_at(200.0, 100.0, 0.5)
-    let before: f64 = (200.0 - 30.0) / 1.0
-    let after: f64 = (200.0 - f.tx) / f.zoom
-    assert std.f64.abs(before - after) < 0.000000001
+fn node(x: f64, y: f64, parent: u32, flags: u32) -> Node {
+    Node { px: x, py: y, ox: 0.0, oy: 0.0, z_index: 0.0, parent, flags, limit: Limit.Free, extent: EVERYWHERE }
 }
 
-test "zoom stops at its limits" {
+/// Nodes of 100 by 40, all draggable and selectable.
+fn graph(nodes: Vec<Node>) -> Flow {
     let f: Flow = Flow.new()
-    f.zoom_at(0.0, 0.0, 10.0)
-    assert f.zoom == 2.0
-    f.zoom_at(0.0, 0.0, -10.0)
-    assert f.zoom == 0.5
+    for n in nodes { f.push_node(Node { flags: n.flags | DRAGGABLE | SELECTABLE, ..n }, 100.0, 40.0) }
+    f.place_all()
+    f.index_edges()
+    f
 }
 
-test "visible matches the screen rectangle" {
-    let f: Flow = Flow.new()
-    let geo: Vec<f64> = [0.0, 0.0, 10.0, 10.0, 500.0, 0.0, 10.0, 10.0, -10.0, 0.0, 10.0, 10.0]
-    f.set_nodes(geo)
-    let out: Vec<u32> = Vec.filled<u32>(3, 9)
+test "zoom keeps the point under the cursor fixed and stops at its limits" {
+    let v: View = View { x: 30.0, y: -12.0 }
+    v.zoom_to(200.0, 100.0, 1.5, 800.0, 600.0)
+    assert std.f64.abs(v.to_flow(200.0, 100.0).x - 170.0) < 0.000000001
+    v.zoom_to(0.0, 0.0, 99.0, 800.0, 600.0)
+    assert v.zoom == 2.0
+    v.zoom_to(0.0, 0.0, 0.001, 800.0, 600.0)
+    assert v.zoom == 0.5
+}
+
+test "a view stays inside its extent" {
+    let v: View = View { extent: Extent { x0: 0.0, y0: 0.0, x1: 1000.0, y1: 1000.0 } }
+    assert !v.pan(50.0, 50.0, 800.0, 600.0)
+    assert v.pan(-500.0, 0.0, 800.0, 600.0)
+    assert v.x == -200.0
+}
+
+test "visible matches the screen rectangle and skips hidden nodes" {
+    let f: Flow = graph([node(0.0, 0.0, NONE, 0), node(500.0, 0.0, NONE, 0), node(-100.0, 0.0, NONE, 0), node(5.0, 5.0, NONE, HIDDEN)])
+    let out: Vec<u32> = Vec.filled<u32>(4, 9)
     assert f.visible(100.0, 100.0, 0.0, mut out) == 1
     assert out[0] == 0
     assert f.visible(100.0, 100.0, 1.0, mut out) == 2
 }
 
-test "drag divides by zoom and leaves state alone" {
-    let f: Flow = Flow.new()
-    let geo: Vec<f64> = [5.0, 6.0, 10.0, 10.0]
-    f.set_nodes(geo)
-    f.zoom = 2.0
-    let ids: Vec<u32> = [0]
-    f.drag_begin(ids)
-    let out: Vec<f64> = Vec.filled<f64>(2, 0.0)
-    f.drag_to(10.0, 20.0, mut out)
-    assert out[0] == 10.0 && out[1] == 16.0
-    assert f.x[0] == 5.0
+test "children follow parents listed after them" {
+    let f: Flow = graph([node(10.0, 10.0, 2, 0), node(5.0, 5.0, 0, 0), node(100.0, 0.0, NONE, SELECTED)])
+    assert f.x[0] == 110.0 && f.x[1] == 115.0
+    assert f.z[2] == 1000.0 && f.z[0] == 1001.0 && f.z[1] == 1002.0
+    let _ = f.update_node(2, node(200.0, 0.0, NONE, 0), 100.0, 40.0)
+    assert f.x[1] == 215.0 && f.z[1] == 2.0
 }
 
-test "gpu split keeps precision far from the origin" {
-    let f: Flow = Flow.new()
-    let geo: Vec<f64> = [123456789.375, 0.0, 10.0, 10.0]
-    f.set_nodes(geo)
-    let out: Vec<f32> = Vec.filled<f32>(8, 0.0)
-    f.write_gpu(0, 1, mut out)
-    assert out[0].to_f64() + out[2].to_f64() == 123456789.375
+test "dragging a parent leaves its selected child to follow" {
+    let f: Flow = graph([node(0.0, 0.0, NONE, SELECTED), node(10.0, 10.0, 0, SELECTED), node(300.0, 0.0, NONE, SELECTED)])
+    assert f.drag_begin(0, false, 5.0, 5.0) == 2
+    assert f.drag_move(25.0, 5.0)
+    f.drag_changes()
+    assert f.changes.len() == 2
+    assert f.changes[0].a == 20.0 && f.changes[1].slot == 2 && f.changes[1].a == 320.0
+    assert f.x[0] == 0.0
+    assert !f.drag_move(25.0, 5.0)
+}
+
+test "a group keeps its shape at the border and when snapping" {
+    let f: Flow = graph([node(0.0, 0.0, NONE, SELECTED), node(203.0, 0.0, NONE, SELECTED)])
+    f.node_extent = Extent { x0: -50.0, y0: -50.0, x1: 1000.0, y1: 1000.0 }
+    let _ = f.drag_begin(NONE, false, 0.0, 0.0)
+    let _ = f.drag_move(-500.0, 0.0)
+    assert f.drag.items[0].x == -50.0 && f.drag.items[1].x == 153.0
+    f.snap = true
+    let _ = f.drag_move(22.0, 0.0)
+    assert f.drag.items[0].x == 15.0 && f.drag.items[1].x == 218.0
+}
+
+test "a child held by its parent stops at the parent's border" {
+    let f: Flow = graph([node(50.0, 0.0, NONE, 0), Node { limit: Limit.Parent, ..node(0.0, 0.0, 0, 0) }])
+    f.set_size(0, 200.0, 200.0)
+    let _ = f.drag_begin(1, true, 60.0, 5.0)
+    let _ = f.drag_move(900.0, 5.0)
+    f.drag_changes()
+    assert f.changes[0].a == 100.0 && f.changes[0].b == 0.0
+}
+
+test "a parent grows left and moves its other children back" {
+    let f: Flow = graph([node(100.0, 100.0, NONE, 0), node(10.0, 10.0, 0, EXPAND_PARENT), node(20.0, 20.0, 0, 0)])
+    f.set_size(0, 200.0, 200.0)
+    let _ = f.drag_begin(1, true, 110.0, 110.0)
+    let _ = f.drag_move(70.0, 110.0)
+    f.drag_changes()
+    assert f.changes.len() == 4
+    assert f.changes[0].a == 0.0
+    assert f.changes[1].slot == 0 && f.changes[1].a == 70.0
+    assert f.changes[2].slot == 2 && f.changes[2].a == 50.0
+    assert f.changes[3].kind == CHANGE_SIZE && f.changes[3].a == 230.0
+}
+
+test "clicking and box selection report only differences" {
+    let f: Flow = graph([node(0.0, 0.0, NONE, SELECTED), node(200.0, 0.0, NONE, 0), node(400.0, 0.0, NONE, 0)])
+    f.set_edges([1, 2, 0, 0, KIND_BEZIER, SELECTABLE, 0, 0])
+    f.click_node(1, false, false)
+    assert f.changes.len() == 2
+    f.click_node(0, false, false)
+    assert f.changes.len() == 0
+    assert f.select_box(Rect { x: 190.0, y: -10.0, w: 120.0, h: 60.0 }, false) == 1
+    assert f.changes.len() == 3 && f.changes[2].kind == CHANGE_EDGE_SELECT
+}
+
+test "arrow keys move the selection by five and leave state alone" {
+    let f: Flow = graph([node(0.0, 0.0, NONE, SELECTED), node(200.0, 0.0, NONE, 0)])
+    f.nudge(1.0, 0.0, 4.0)
+    assert f.changes.len() == 1 && f.changes[0].a == 20.0 && f.x[0] == 0.0
+}
+
+test "edges are found near their curve, not merely inside its box" {
+    let f: Flow = graph([node(0.0, 0.0, NONE, 0), node(400.0, 400.0, NONE, 0)])
+    f.set_edges([0, 1, 0, 0, KIND_BEZIER, SELECTABLE, 0, 0])
+    assert f.edge_at(Pt { x: 250.0, y: 220.0 }, 10.0) == 0
+    assert f.edge_at(Pt { x: 420.0, y: 60.0 }, 10.0) == NONE
+}
+
+test "the closest handle prefers the opposite type on a tie" {
+    let f: Flow = graph([node(0.0, 0.0, NONE, 0), node(200.0, 0.0, NONE, 0)])
+    let at: Handle = Handle { source: true, id: 0, side: Side.Left, x: -4.0, y: 16.0, w: 8.0, h: 8.0 }
+    f.set_handles(0, [at])
+    f.set_handles(1, [at, Handle { source: false, ..at }])
+    assert f.closest_handle(Pt { x: 195.0, y: 20.0 }, 20.0, 0, true, 0) is .Some(r) && r.0 == 1 && !f.pool[r.1].source
+    assert f.closest_handle(Pt { x: 3.0, y: 20.0 }, 20.0, 0, true, 0).is_none()
 }

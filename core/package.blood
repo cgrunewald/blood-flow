@@ -1,8 +1,8 @@
-/// `bs`: graph state, viewport and culling for blood-state. No imports, no capabilities.
+/// `bf`: graph state, viewport and culling for blood-flow. No imports, no capabilities.
 Package {
-    name: "bs"
+    name: "bf"
     src: "."
     caps: []
-    ffi: Ffi { symbols: ["bs_*"] }
+    ffi: Ffi { symbols: ["bf_*"] }
     toolchain: "0.0.25"
 }

@@ -1,95 +1,273 @@
 /// Graph and viewport state. Positions are `f64` in flow coordinates; only GPU output is `f32`.
-namespace bs
+namespace bf
 
-/// Floats written per node for the GPU: position high xy, position low xy, size, padding.
-pub const NODE_GPU_FLOATS: u64 = 8
+/// Marks a missing parent or slot.
+pub const NONE: u32 = 0xffff_ffff
+
+pub const SELECTED: u32 = 1
+pub const DRAGGABLE: u32 = 2
+pub const SELECTABLE: u32 = 4
+pub const HIDDEN: u32 = 8
+pub const EXPAND_PARENT: u32 = 16
+
+const SELECTED_Z: f64 = 1000.0
+
+/// How far a node may move.
+@derive(Copy, Eq)
+pub enum Limit { Free, Within, Parent }
+
+/// An allowed region: x0, y0 to x1, y1.
+@derive(Copy)
+pub struct Extent { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
+
+pub const EVERYWHERE: Extent = Extent {
+    x0: std.f64.NEG_INFINITY
+    y0: std.f64.NEG_INFINITY
+    x1: std.f64.INFINITY
+    y1: std.f64.INFINITY
+}
+
+/// Covers nothing; the start value for growing bounds with `cover`.
+pub const NOWHERE: Extent = Extent {
+    x0: std.f64.INFINITY
+    y0: std.f64.INFINITY
+    x1: std.f64.NEG_INFINITY
+    y1: std.f64.NEG_INFINITY
+}
+
+/// What the app says about a node. `px`, `py` are relative to the parent and to the origin.
+@derive(Copy)
+pub struct Node {
+    pub px: f64
+    pub py: f64
+    pub ox: f64
+    pub oy: f64
+    pub z_index: f64
+    pub parent: u32
+    pub flags: u32
+    pub limit: Limit
+    pub extent: Extent
+    pub child: u32 = NONE
+    pub next: u32 = NONE
+}
+
+pub fn Node.has(n: Node, flag: u32) -> bool { n.flags & flag != 0 }
+
+@derive(Copy, Eq)
+pub struct Handle { pub source: bool, pub id: u32, pub side: Side, pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+@derive(Copy)
+pub struct Edge { pub s: u32, pub t: u32, pub sh: u32, pub th: u32, pub kind: u32, pub flags: u32, pub color: u32, pub width: u32 }
+
+/// A node's handles are pool[at..at + len]. Nodes that were never measured borrow the span of a
+/// measured node of the same type; `own` is false for those.
+@derive(Copy)
+pub struct Span { pub at: u32 = 0, pub len: u32 = 0, pub own: bool = false }
+
+/// One thing to report to the app. `kind` is one of the `CHANGE_` codes.
+@derive(Copy)
+pub struct Change { pub slot: u32, pub kind: u32, pub a: f64, pub b: f64 }
+
+pub const CHANGE_POSITION: u32 = 0
+pub const CHANGE_SIZE: u32 = 1
+pub const CHANGE_SELECT: u32 = 2
+pub const CHANGE_EDGE_SELECT: u32 = 3
 
 pub struct Flow {
+    // Hot columns, read on every cull: absolute top-left corner, size and stacking order.
     pub x: Vec<f64>
     pub y: Vec<f64>
     pub w: Vec<f64>
     pub h: Vec<f64>
-    pub tx: f64 = 0.0
-    pub ty: f64 = 0.0
-    pub zoom: f64 = 1.0
-    pub min_zoom: f64 = 0.5
-    pub max_zoom: f64 = 2.0
-    pub drag_ids: Vec<u32>
-    pub drag_x: Vec<f64>
-    pub drag_y: Vec<f64>
+    pub z: Vec<f64>
+    pub nodes: Vec<Node>
+    pub spans: Vec<Span>
+    pub pool: Vec<Handle>
+    pub edges: Vec<Edge>
+    // Edges touching node i are touching[first_edge[i]..first_edge[i + 1]].
+    pub first_edge: Vec<u32>
+    pub touching: Vec<u32>
+    // Nodes whose absolute position or order changed since the host last asked.
+    pub dirty: Vec<u32>
+    pub is_dirty: Vec<bool>
+    pub stack: Vec<u32>
+    pub changes: Vec<Change>
+    pub node_extent: Extent = EVERYWHERE
+    pub elevate: bool = true
+    pub loose: bool = false
+    pub snap: bool = false
+    pub snap_x: f64 = 15.0
+    pub snap_y: f64 = 15.0
+    pub view: View
+    pub drag: Drag
 }
 
 pub fn Flow.new() -> Flow {
-    Flow { x: [], y: [], w: [], h: [], drag_ids: [], drag_x: [], drag_y: [] }
-}
-
-/// Replaces every node. `geo` holds x, y, width, height per node.
-pub fn Flow.set_nodes(mut f: Flow, geo: [f64]) {
-    f.x.clear()
-    f.y.clear()
-    f.w.clear()
-    f.h.clear()
-    let n: u64 = geo.len() / 4
-    for i in 0..n {
-        f.x.push(geo[i * 4])
-        f.y.push(geo[i * 4 + 1])
-        f.w.push(geo[i * 4 + 2])
-        f.h.push(geo[i * 4 + 3])
-    }
-}
-
-pub fn Flow.set_node(mut f: Flow, i: u64, x: f64, y: f64, w: f64, h: f64) {
-    f.x[i] = x
-    f.y[i] = y
-    f.w[i] = w
-    f.h[i] = h
-}
-
-/// Writes nodes `from..to` for the GPU. Each coordinate is split into two `f32`s so that
-/// subtracting the camera in the shader keeps sub-pixel precision far from the origin.
-pub fn Flow.write_gpu(f: Flow, from: u64, to: u64, mut out: [f32]) {
-    for i in from..to {
-        let o: u64 = (i - from) * NODE_GPU_FLOATS
-        let hx: f32 = f.x[i].to_f32()
-        let hy: f32 = f.y[i].to_f32()
-        out[o] = hx
-        out[o + 1] = hy
-        out[o + 2] = (f.x[i] - hx.to_f64()).to_f32()
-        out[o + 3] = (f.y[i] - hy.to_f64()).to_f32()
-        out[o + 4] = f.w[i].to_f32()
-        out[o + 5] = f.h[i].to_f32()
-        out[o + 6] = 0.0
-        out[o + 7] = 0.0
+    Flow {
+        x: [], y: [], w: [], h: [], z: [], nodes: [], spans: [], pool: [], edges: [], first_edge: [], touching: []
+        dirty: [], is_dirty: [], stack: [], changes: [], view: View {}, drag: Drag { items: [] }
     }
 }
 
 pub fn clamp(v: f64, lo: f64, hi: f64) -> f64 { std.f64.min(std.f64.max(v, lo), hi) }
 
-pub fn Flow.pan(mut f: Flow, dx: f64, dy: f64) {
-    f.tx = f.tx + dx
-    f.ty = f.ty + dy
+/// Rounds half up, like JavaScript's `Math.round`.
+pub fn js_round(v: f64) -> f64 {
+    let down: f64 = std.f64.floor(v)
+    if v - down >= 0.5 { down + 1.0 } else { down }
 }
 
-/// Zooms by `2^delta` and keeps the flow point under screen point (`px`, `py`) fixed.
-pub fn Flow.zoom_at(mut f: Flow, px: f64, py: f64, delta: f64) {
-    let next: f64 = clamp(f.zoom * std.f64.exp2(delta), f.min_zoom, f.max_zoom)
-    let wx: f64 = (px - f.tx) / f.zoom
-    let wy: f64 = (py - f.ty) / f.zoom
-    f.tx = px - wx * next
-    f.ty = py - wy * next
-    f.zoom = next
+pub fn Extent.clamp(e: Extent, p: Pt, w: f64, h: f64) -> Pt {
+    Pt { x: clamp(p.x, e.x0, e.x1 - w), y: clamp(p.y, e.y0, e.y1 - h) }
 }
 
-/// Writes the indices of nodes that overlap the screen, grown by `margin` pixels on each side.
-/// Nodes being dragged are always included.
+pub fn Extent.shift(e: Extent, dx: f64, dy: f64) -> Extent {
+    Extent { x0: e.x0 + dx, y0: e.y0 + dy, x1: e.x1 + dx, y1: e.y1 + dy }
+}
+
+pub fn Flow.rect(f: Flow, i: u64) -> Rect { Rect { x: f.x[i], y: f.y[i], w: f.w[i], h: f.h[i] } }
+
+pub fn Flow.clear_nodes(mut f: Flow) {
+    f.x.clear()
+    f.y.clear()
+    f.w.clear()
+    f.h.clear()
+    f.z.clear()
+    f.nodes.clear()
+    f.spans.clear()
+    f.dirty.clear()
+    f.is_dirty.clear()
+    f.drag.items.clear()
+}
+
+pub fn Flow.push_node(mut f: Flow, n: Node, w: f64, h: f64) {
+    f.x.push(0.0)
+    f.y.push(0.0)
+    f.w.push(w)
+    f.h.push(h)
+    f.z.push(0.0)
+    f.nodes.push(n)
+    f.spans.push(Span {})
+    f.is_dirty.push(false)
+}
+
+fn Flow.mark(mut f: Flow, i: u64) {
+    if !f.is_dirty[i] {
+        f.is_dirty[i] = true
+        f.dirty.push(i.to_u32())
+    }
+}
+
+/// Recomputes one node from its own data and its parent's current position.
+fn Flow.place(mut f: Flow, i: u64) {
+    let n: Node = f.nodes[i]
+    let w: f64 = f.w[i]
+    let h: f64 = f.h[i]
+    let p: Pt = Pt { x: n.px - w * n.ox, y: n.py - h * n.oy }
+    let own: f64 = n.z_index + (if f.elevate && n.has(SELECTED) { SELECTED_Z } else { 0.0 })
+    let z: f64 = own
+    if n.parent == NONE {
+        p = (if n.limit == Limit.Within { n.extent } else { f.node_extent }).clamp(p, w, h)
+    } else {
+        let q: u64 = n.parent.to_u64()
+        if n.limit == Limit.Within { p = n.extent.clamp(p, w, h) }
+        p = f.node_extent.clamp(Pt { x: f.x[q] + p.x, y: f.y[q] + p.y }, w, h)
+        if n.limit == Limit.Parent {
+            p = Extent { x0: f.x[q], y0: f.y[q], x1: f.x[q] + f.w[q], y1: f.y[q] + f.h[q] }.clamp(p, w, h)
+        }
+        z = if f.z[q] >= own { f.z[q] + 1.0 } else { own }
+    }
+    if p.x != f.x[i] || p.y != f.y[i] || z != f.z[i] {
+        f.x[i] = p.x
+        f.y[i] = p.y
+        f.z[i] = z
+        f.mark(i)
+    }
+}
+
+/// Recomputes a node and everything inside it.
+pub fn Flow.place_tree(mut f: Flow, root: u64) {
+    f.stack.push(root.to_u32())
+    while f.stack.len() > 0 {
+        let i: u64 = f.stack[f.stack.len() - 1].to_u64()
+        f.stack.truncate(f.stack.len() - 1)
+        f.place(i)
+        let c: u32 = f.nodes[i].child
+        while c != NONE {
+            f.stack.push(c)
+            c = f.nodes[c.to_u64()].next
+        }
+    }
+}
+
+/// Rebuilds the parent links and recomputes every node. Parents may come after their children.
+pub fn Flow.place_all(mut f: Flow) {
+    let n: u64 = f.nodes.len()
+    for i in 0..n { f.nodes[i].child = NONE }
+    for i in 0..n {
+        let p: u32 = f.nodes[i].parent
+        if p != NONE {
+            f.nodes[i].next = f.nodes[p.to_u64()].child
+            f.nodes[p.to_u64()].child = i.to_u32()
+        }
+    }
+    for i in 0..n { if f.nodes[i].parent == NONE { f.place_tree(i) } }
+}
+
+/// Replaces a node's data. The caller runs `place_all` if any parent changed.
+pub fn Flow.update_node(mut f: Flow, i: u64, n: Node, w: f64, h: f64) -> bool {
+    let old: Node = f.nodes[i]
+    let resized: bool = w != f.w[i] || h != f.h[i]
+    f.nodes[i] = Node { child: old.child, next: old.next, ..n }
+    f.w[i] = w
+    f.h[i] = h
+    if resized { f.mark(i) }
+    if old.parent != n.parent { return true }
+    f.place_tree(i)
+    false
+}
+
+/// The pool index after the span's last handle.
+pub fn Span.end(s: Span) -> u64 { s.at.to_u64() + s.len.to_u64() }
+
+/// Stores measured handles, in place when their number is unchanged.
+pub fn Flow.set_handles(mut f: Flow, i: u64, list: Vec<Handle>) {
+    let s: Span = f.spans[i]
+    if s.own && s.len.to_u64() == list.len() {
+        for k in 0..list.len() { f.pool[s.at.to_u64() + k] = list[k] }
+        return
+    }
+    f.spans[i] = Span { at: f.pool.len().to_u32(), len: list.len().to_u32(), own: true }
+    for h in list { f.pool.push(h) }
+}
+
+/// Whether node `i` already has exactly these handles.
+pub fn Flow.same_handles(f: Flow, i: u64, list: Vec<Handle>) -> bool {
+    let s: Span = f.spans[i]
+    if s.len.to_u64() != list.len() || (s.len == 0 && !s.own) { return false }
+    for k in 0..list.len() { if f.pool[s.at.to_u64() + k] != list[k] { return false } }
+    true
+}
+
+pub fn Flow.set_size(mut f: Flow, i: u64, w: f64, h: f64) {
+    f.w[i] = w
+    f.h[i] = h
+    f.mark(i)
+    f.place_tree(i)
+}
+
+/// Writes the nodes that overlap the screen, grown by `margin` pixels on each side. Nodes without
+/// a size are included so that the host can measure them.
 pub fn Flow.visible(f: Flow, width: f64, height: f64, margin: f64, mut out: [u32]) -> u64 {
-    let x0: f64 = (0.0 - margin - f.tx) / f.zoom
-    let y0: f64 = (0.0 - margin - f.ty) / f.zoom
-    let x1: f64 = (width + margin - f.tx) / f.zoom
-    let y1: f64 = (height + margin - f.ty) / f.zoom
+    let v: View = f.view
+    let x0: f64 = (0.0 - margin - v.x) / v.zoom
+    let y0: f64 = (0.0 - margin - v.y) / v.zoom
+    let x1: f64 = (width + margin - v.x) / v.zoom
+    let y1: f64 = (height + margin - v.y) / v.zoom
     let n: u64 = 0
     for i in 0..f.x.len() {
-        if f.x[i] < x1 && f.y[i] < y1 && f.x[i] + f.w[i] > x0 && f.y[i] + f.h[i] > y0 {
+        let inside: bool = f.x[i] < x1 && f.y[i] < y1 && f.x[i] + f.w[i] > x0 && f.y[i] + f.h[i] > y0
+        if (inside || f.w[i] == 0.0 || f.h[i] == 0.0) && !f.nodes[i].has(HIDDEN) {
             out[n] = i.to_u32()
             n += 1
         }
@@ -97,36 +275,27 @@ pub fn Flow.visible(f: Flow, width: f64, height: f64, margin: f64, mut out: [u32
     n
 }
 
-/// Remembers where the dragged nodes started.
-pub fn Flow.drag_begin(mut f: Flow, ids: [u32]) {
-    f.drag_ids.clear()
-    f.drag_x.clear()
-    f.drag_y.clear()
-    for id in ids {
-        f.drag_ids.push(id)
-        f.drag_x.push(f.x[id.to_u64()])
-        f.drag_y.push(f.y[id.to_u64()])
+/// Bounds of the selected, visible nodes and how many there are.
+pub fn Flow.selection_bounds(f: Flow) -> (Rect, u64) {
+    let count: u64 = 0
+    let b: Extent = NOWHERE
+    for i in 0..f.nodes.len() {
+        if f.nodes[i].has(SELECTED) && !f.nodes[i].has(HIDDEN) {
+            count += 1
+            b = b.cover(f.rect(i))
+        }
+    }
+    if count == 0 { return (Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, 0) }
+    (b.to_rect(), count)
+}
+
+pub fn Extent.cover(e: Extent, r: Rect) -> Extent {
+    Extent {
+        x0: std.f64.min(e.x0, r.x)
+        y0: std.f64.min(e.y0, r.y)
+        x1: std.f64.max(e.x1, r.x + r.w)
+        y1: std.f64.max(e.y1, r.y + r.h)
     }
 }
 
-/// Writes the x, y each dragged node would have after the pointer moved (`dx`, `dy`) screen
-/// pixels. State is unchanged: a controlled app decides whether the move happens.
-pub fn Flow.drag_to(f: Flow, dx: f64, dy: f64, mut out: [f64]) {
-    for i in 0..f.drag_ids.len() {
-        out[i * 2] = f.drag_x[i] + dx / f.zoom
-        out[i * 2 + 1] = f.drag_y[i] + dy / f.zoom
-    }
-}
-
-/// Writes source and target handle offsets (sx, sy, tx, ty) for each edge, relative to its nodes:
-/// bottom centre to top centre.
-pub fn Flow.edge_offsets(f: Flow, ends: [u32], mut out: [f32]) {
-    for e in 0..ends.len() / 2 {
-        let s: u64 = ends[e * 2].to_u64()
-        let t: u64 = ends[e * 2 + 1].to_u64()
-        out[e * 4] = (f.w[s] / 2.0).to_f32()
-        out[e * 4 + 1] = f.h[s].to_f32()
-        out[e * 4 + 2] = (f.w[t] / 2.0).to_f32()
-        out[e * 4 + 3] = 0.0
-    }
-}
+pub fn Extent.to_rect(e: Extent) -> Rect { Rect { x: e.x0, y: e.y0, w: e.x1 - e.x0, h: e.y1 - e.y0 } }

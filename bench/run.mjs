@@ -1,11 +1,11 @@
-// Usage: node bench/run.mjs [--sizes 100,1000] [--zooms 1,0.2] [--reps 2] [--variants rf,rf-visible,bs]
+// Usage: node bench/run.mjs [--sizes 100,1000] [--zooms 1,0.2] [--reps 2] [--variants rf,rf-visible,bf]
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { preview } from 'vite';
 import { launch } from './browser.mjs';
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i < 0 ? d : process.argv[i + 1]; };
 const sizes = arg('sizes', '100,1000,10000').split(',').map(Number);
 const zooms = arg('zooms', '1,0.2').split(',').map(Number);
-const variants = arg('variants', 'rf,rf-visible,bs').split(',');
+const variants = arg('variants', 'rf,rf-visible,bf').split(',');
 const reps = +arg('reps', 2);
 const root = new URL('.', import.meta.url).pathname;
 const server = await preview({ root, preview: { port: 4197, strictPort: true } });
@@ -33,7 +33,7 @@ const scenarios = {
 const rows = [];
 for (let rep = 0; rep < reps; rep++) for (const n of sizes) for (const z of zooms) {
   for (const variant of rep % 2 ? [...variants].reverse() : variants) {
-    const lib = variant.startsWith('rf') ? 'rf' : 'bs';
+    const lib = variant.startsWith('rf') ? 'rf' : 'bf';
     const t0 = performance.now();
     await page.goto(`http://localhost:4197/?lib=${lib}&n=${n}&zoom=${z}&visible=${variant === 'rf-visible' ? 1 : 0}`);
     await page.waitForSelector('[data-id=n0]', { timeout: 60000 });

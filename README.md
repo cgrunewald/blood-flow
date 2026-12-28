@@ -1,4 +1,4 @@
-# blood-state
+# blood-flow
 
 A React Flow replacement with its core in Blood (WebAssembly) and edges drawn by WebGPU. Early work: see [PLAN.md](PLAN.md) for the design, progress and results.
 

@@ -1,2 +1,2 @@
-{ "name": "@blood-state/react", "version": "0.0.0", "private": true, "type": "module", "exports": { ".": "./src/index.tsx" },
-  "dependencies": { "@blood-state/core": "workspace:*" }, "peerDependencies": { "react": ">=18", "react-dom": ">=18" } }
+{ "name": "@blood-flow/react", "version": "0.0.0", "private": true, "type": "module", "exports": { ".": "./src/index.tsx" },
+  "dependencies": { "@blood-flow/core": "workspace:*" }, "peerDependencies": { "react": ">=18", "react-dom": ">=18" } }

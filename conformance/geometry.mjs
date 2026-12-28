@@ -44,30 +44,30 @@ for (let i = 0; i < COUNT; i++) {
   const pane = [200 + rand() * 2000, 200 + rand() * 2000, rand() * 0.5, 1 + rand() * 4];
   const v = rf.getViewportForBounds(r, ...pane, pad);
   s.reserve(24);
-  e.bs_fit(r.x, r.y, r.width, r.height, ...pane, pad.top, pad.right, pad.bottom, pad.left, s.ptr, 3);
+  e.bf_fit(r.x, r.y, r.width, r.height, ...pane, pad.top, pad.right, pad.bottom, pad.left, s.ptr, 3);
   compare('fit view', { r, pane, pad }, [v.x, v.y, v.zoom], [...s.f64(3)]);
 }
 
 const N = 300;
-const h = e.bs_new();
+const h = e.bf_new();
 for (let round = 0; round < COUNT / 100; round++) {
   const lookup = new Map();
-  const geo = s.f64(N * 4);
+  const geo = s.f64(N * 15).fill(0);
   for (let i = 0; i < N; i++) {
     const [x, y] = [coord(), coord()];
     const [width, height] = rand() < 0.05 ? [0, 0] : [rand() * 200, rand() * 100];
-    geo.set([x, y, width, height], i * 4);
+    geo.set([x, y, width, height, 0, 0, 0, 0xffffffff, 4, 0, 0, 0, 0, 0, 0xffffffff], i * 15);
     lookup.set(String(i), { id: String(i), measured: { width, height }, internals: { positionAbsolute: { x, y }, handleBounds: {} } });
   }
-  e.bs_set_nodes(h, s.ptr, geo.length);
+  e.bf_set_nodes(h, s.ptr, geo.length);
   const rect = { x: coord(), y: coord(), width: rand() * 800, height: rand() * 800 };
   const t = [rand() * 400 - 200, rand() * 400 - 200, 0.1 + rand() * 3];
   const partially = rand() < 0.5;
   s.reserve(N * 4);
-  const n = e.bs_inside(h, rect.x, rect.y, rect.width, rect.height, ...t, partially ? 1 : 0, s.ptr, N) >>> 0;
+  const n = e.bf_inside(h, rect.x, rect.y, rect.width, rect.height, ...t, partially ? 1 : 0, 0, s.ptr, N) >>> 0;
   compare('nodes inside', { round, rect, t, partially }, rf.getNodesInside(lookup, rect, t, partially).map((x) => +x.id), [...s.u32(N).subarray(0, n)]);
 }
-e.bs_free(h);
+e.bf_free(h);
 
 console.table(results);
 process.exit(Object.values(results).some((r) => r.bad) ? 1 : 0);

@@ -1,60 +1,165 @@
-import { Flow, type FlowEdge, type FlowNode, type FlowOptions, type PositionChange, type Viewport } from '@blood-state/core';
-import { type ComponentType, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  type Connection, type ConnectionState, type EdgeChangeset, Flow, type FlowEdge, type FlowNode, type FlowOptions, type HandleType,
+  type Mounted, type NodeChangeset, nodeClass, preload, type Side, type Viewport,
+} from '@blood-flow/core';
+import {
+  type ComponentType, createContext, type CSSProperties, type HTMLAttributes, memo, type ReactNode, type Ref, useCallback, useContext,
+  useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore,
+} from 'react';
 import { createPortal } from 'react-dom';
 
-export type { FlowEdge, FlowNode, PositionChange, Viewport };
-export interface NodeProps<D = any> { id: string; data: D; positionAbsoluteX: number; positionAbsoluteY: number }
+export * from '@blood-flow/core';
+if (typeof window !== 'undefined') preload();
 
-export interface BloodFlowProps {
+export interface NodeProps<D = any> {
+  id: string;
+  data: D;
+  type: string;
+  selected: boolean;
+  dragging: boolean;
+  draggable: boolean;
+  selectable: boolean;
+  deletable: boolean;
+  isConnectable: boolean;
+  zIndex: number;
+  parentId?: string;
+  dragHandle?: string;
+  sourcePosition?: Side;
+  targetPosition?: Side;
+  positionAbsoluteX: number;
+  positionAbsoluteY: number;
+  width: number;
+  height: number;
+}
+export type NodeTypes = Record<string, ComponentType<any>>;
+
+export interface BloodFlowProps extends FlowOptions {
   nodes: FlowNode[];
   edges: FlowEdge[];
-  nodeTypes: Record<string, ComponentType<NodeProps>>;
-  onNodesChange?: (changes: PositionChange[]) => void;
-  defaultViewport?: Viewport;
-  minZoom?: number;
-  maxZoom?: number;
-  edgeColor?: FlowOptions['edgeColor'];
-  edgeWidth?: number;
+  nodeTypes?: NodeTypes;
   onInit?: (flow: Flow) => void;
+  className?: string;
+  style?: CSSProperties;
+  children?: ReactNode;
+  ref?: Ref<Flow | null>;
 }
 
-const NodeView = memo(function NodeView({ flow, slot, node, Type }: { flow: Flow; slot: number; node: FlowNode; Type: ComponentType<NodeProps> }) {
-  const ref = useCallback((el: HTMLDivElement | null) => flow.attach(slot, el), [flow, slot]);
+const FlowContext = createContext<Flow | null>(null);
+const NodeContext = createContext<{ id: string; connectable: boolean } | null>(null);
+const none = () => () => {};
+
+/** The flow around this component, or `null` until it has loaded. */
+export const useFlow = () => useContext(FlowContext);
+export const useNodeId = () => useContext(NodeContext)?.id ?? null;
+export function useViewport(): Viewport {
+  const flow = useFlow();
+  return useSyncExternalStore(flow?.subscribeViewport ?? none, () => flow?.getViewport() ?? ORIGIN, () => ORIGIN);
+}
+/** The connection being dragged, or `null`. */
+export function useConnection(): ConnectionState | null {
+  const flow = useFlow();
+  return useSyncExternalStore(flow?.subscribeConnection ?? none, () => flow?.getConnection() ?? null, () => null);
+}
+const ORIGIN: Viewport = { x: 0, y: 0, zoom: 1 };
+
+export function useNodesState<N extends FlowNode>(initial: N[]) {
+  const [nodes, setNodes] = useState(initial);
+  const onNodesChange = useCallback((changes: { applyTo<E extends FlowNode>(e: E[]): E[] }) => setNodes((ns) => changes.applyTo(ns)), []);
+  return [nodes, setNodes, onNodesChange] as const;
+}
+export function useEdgesState<E extends FlowEdge>(initial: E[]) {
+  const [edges, setEdges] = useState(initial);
+  const onEdgesChange = useCallback((changes: { applyTo<T extends FlowEdge>(e: T[]): T[] }) => setEdges((es) => changes.applyTo(es)), []);
+  return [edges, setEdges, onEdgesChange] as const;
+}
+
+/** Adds an edge for a connection, unless the same one exists. */
+export function addEdge<E extends FlowEdge>(connection: Connection | E, edges: E[]): E[] {
+  const c = connection as FlowEdge;
+  if (!c.source || !c.target) return edges;
+  const same = (e: FlowEdge) => e.source === c.source && e.target === c.target
+    && (e.sourceHandle || null) === (c.sourceHandle || null) && (e.targetHandle || null) === (c.targetHandle || null);
+  if (edges.some(same)) return edges;
+  const id = c.id ?? `xy-edge__${c.source}${c.sourceHandle || ''}-${c.target}${c.targetHandle || ''}`;
+  return [...edges, { ...c, id } as E];
+}
+
+export interface HandleProps extends Omit<HTMLAttributes<HTMLDivElement>, 'id'> {
+  type?: HandleType;
+  position?: Side;
+  id?: string;
+  isConnectable?: boolean;
+  isConnectableStart?: boolean;
+  isConnectableEnd?: boolean;
+  isValidConnection?: FlowOptions['isValidConnection'];
+  onConnect?: (connection: Connection) => void;
+}
+
+export const Handle = memo(function Handle({
+  type = 'source', position = 'top', id, isConnectable, isConnectableStart = true, isConnectableEnd = true, isValidConnection, onConnect, className, ...rest
+}: HandleProps) {
+  const flow = useFlow();
+  const node = useContext(NodeContext);
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (ref.current) flow?.handleOptions.set(ref.current, { isValidConnection, onConnect }); });
+  const classes = ['react-flow__handle', `react-flow__handle-${position}`, 'nodrag nopan', className, type,
+    (isConnectable ?? node?.connectable ?? true) && 'connectable', isConnectableStart && 'connectablestart', isConnectableEnd && 'connectableend'];
+  return <div ref={ref} data-handleid={id} data-nodeid={node?.id} data-handlepos={position} className={classes.filter(Boolean).join(' ')} {...rest} />;
+});
+
+function DefaultNode({ data, sourcePosition = 'bottom', targetPosition = 'top', type }: NodeProps) {
   return (
-    <div ref={ref} className="react-flow__node" data-id={node.id}
-      style={{ position: 'absolute', top: 0, left: 0, width: node.width, height: node.height, pointerEvents: 'all' }}>
-      <Type id={node.id} data={node.data} positionAbsoluteX={node.position.x} positionAbsoluteY={node.position.y} />
+    <>
+      {type !== 'input' && <Handle type="target" position={targetPosition} />}
+      {data?.label}
+      {type !== 'output' && <Handle type="source" position={sourcePosition} />}
+    </>
+  );
+}
+const builtin: NodeTypes = { default: DefaultNode, input: DefaultNode, output: DefaultNode, group: () => null };
+
+const NodeView = memo(function NodeView({ flow, item, types }: { flow: Flow; item: Mounted; types?: NodeTypes }) {
+  const { node } = item;
+  const { id } = node;
+  const type = node.type ?? 'default';
+  const Type = types?.[type] ?? builtin[type] ?? types?.default ?? DefaultNode;
+  const ref = useCallback((el: HTMLDivElement | null) => flow.attach(id, el), [flow, id]);
+  const connectable = node.connectable ?? flow.options.nodesConnectable ?? true;
+  const [context, setContext] = useState({ id, connectable });
+  if (context.connectable !== connectable) setContext({ id, connectable });
+  const focusable = node.focusable ?? flow.options.nodesFocusable ?? true;
+  return (
+    <div ref={ref} className={nodeClass(flow, item)} data-id={id} tabIndex={focusable ? 0 : undefined} role={focusable ? 'group' : undefined}
+      aria-roledescription="node" aria-label={node.ariaLabel} style={{ ...node.style, width: node.width ?? node.style?.width, height: node.height ?? node.style?.height }}>
+      <NodeContext value={context}>
+        <Type id={id} data={node.data} type={type} selected={node.selected ?? false} dragging={node.dragging ?? false}
+          draggable={flow.isDraggable(node)} selectable={flow.isSelectable(node)} deletable={node.deletable ?? true} isConnectable={connectable}
+          zIndex={item.z} parentId={node.parentId} dragHandle={node.dragHandle} sourcePosition={node.sourcePosition} targetPosition={node.targetPosition}
+          positionAbsoluteX={item.x} positionAbsoluteY={item.y} width={item.width} height={item.height} />
+      </NodeContext>
     </div>
   );
 });
 
-function Nodes({ flow, nodes, nodeTypes }: { flow: Flow; nodes: FlowNode[]; nodeTypes: BloodFlowProps['nodeTypes'] }) {
+const Nodes = memo(function Nodes({ flow, types }: { flow: Flow; types?: NodeTypes }) {
   const mounted = useSyncExternalStore(flow.subscribeMounted, flow.getMounted);
   // A single portal: React adds its event listeners once, not once per node.
-  return createPortal(
-    mounted.map((slot) => {
-      const node = nodes[slot];
-      return node && <NodeView key={node.id} flow={flow} slot={slot} node={node} Type={nodeTypes[node.type ?? 'default']} />;
-    }),
-    flow.nodesEl,
-  );
-}
+  return createPortal(mounted.map((item) => <NodeView key={item.node.id} flow={flow} item={item} types={types} />), flow.nodesEl);
+});
 
-export function BloodFlow(props: BloodFlowProps) {
-  const { nodes, edges, onNodesChange } = props;
+export function BloodFlow({ nodes, edges, nodeTypes, onInit, className = '', style, children, ref, ...options }: BloodFlowProps) {
   const root = useRef<HTMLDivElement>(null);
-  const initial = useRef(props);
+  const latest = useRef({ options, onInit });
   const [flow, setFlow] = useState<Flow | null>(null);
 
   useEffect(() => {
     let live = true;
     let made: Flow | undefined;
-    const p = initial.current;
-    void Flow.create(root.current!, { viewport: p.defaultViewport, minZoom: p.minZoom, maxZoom: p.maxZoom, edgeColor: p.edgeColor, edgeWidth: p.edgeWidth }).then((f) => {
+    void Flow.create(root.current!, latest.current.options).then((f) => {
       if (!live) return f.destroy();
       made = f;
       setFlow(f);
-      p.onInit?.(f);
+      latest.current.onInit?.(f);
     });
     return () => {
       live = false;
@@ -63,22 +168,22 @@ export function BloodFlow(props: BloodFlowProps) {
     };
   }, []);
 
-  useLayoutEffect(() => { if (flow) flow.onNodesChange = onNodesChange; }, [flow, onNodesChange]);
+  useImperativeHandle<Flow | null, Flow | null>(ref, () => flow, [flow]);
+  useLayoutEffect(() => {
+    latest.current = { options, onInit };
+    flow?.setOptions(options);
+  });
   useLayoutEffect(() => { flow?.setNodes(nodes); }, [flow, nodes]);
   useLayoutEffect(() => { flow?.setEdges(edges); }, [flow, edges]);
 
+  // Clicks and keys arrive through React, so that `stopPropagation` inside a node works as usual.
   return (
-    <div ref={root} className="react-flow" style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', touchAction: 'none' }}>
-      {flow && <Nodes flow={flow} nodes={nodes} nodeTypes={props.nodeTypes} />}
+    <div ref={root} className={`react-flow ${className}`} style={style} onClick={(ev) => flow?.click(ev.nativeEvent)} onKeyDown={(ev) => flow?.keydown(ev.nativeEvent)}>
+      <FlowContext value={flow}>
+        {flow && <Nodes flow={flow} types={nodeTypes} />}
+        {children}
+      </FlowContext>
     </div>
   );
 }
-
-/** Applies position changes to a controlled node list, keeping unchanged objects. */
-export function applyPositionChanges<N extends FlowNode>(changes: PositionChange[], nodes: N[]): N[] {
-  const byId = new Map(changes.map((c) => [c.id, c]));
-  return nodes.map((n) => {
-    const c = byId.get(n.id);
-    return c ? { ...n, position: c.position } : n;
-  });
-}
+export type { EdgeChangeset, NodeChangeset };

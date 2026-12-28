@@ -5,4 +5,4 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 PATH="$HOME/.blood/bin:$PATH"
 cd "$root/core"
 blood check .
-blood build bs.root --target wasm32-unknown-unknown --emit cdylib -o "$root/packages/core/core.wasm"
+blood build bf.root --target wasm32-unknown-unknown --emit cdylib -o "$root/packages/core/core.wasm"

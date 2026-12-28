@@ -15,7 +15,7 @@ const centre = (png, hit) => {
   return count > 20 ? sum / count : null;
 };
 let failed = false;
-for (const lib of ['rf', 'bs']) {
+for (const lib of ['rf', 'bf']) {
   await page.goto(`http://localhost:4198/?sync=${lib}`);
   await page.waitForSelector('.react-flow__node');
   await page.waitForTimeout(600);
@@ -38,7 +38,7 @@ for (const lib of ['rf', 'bs']) {
   }
   const max = Math.max(...gaps);
   console.log(`${lib}: ${gaps.length} frames, ${xs.size} distinct positions, largest gap ${max.toFixed(2)} px, frames over 1 px: ${gaps.filter((g) => g > 1).length}`);
-  if (lib === 'bs' && (max > 1 || xs.size < 20)) failed = true;
+  if (lib === 'bf' && (max > 1 || xs.size < 20)) failed = true;
 }
 await browser.close(); await server.close();
 process.exit(failed ? 1 : 0);

@@ -1,0 +1,31 @@
+/* Class names are React Flow's, so existing themes apply. */
+.react-flow { position: relative; width: 100%; height: 100%; overflow: hidden; user-select: none; -webkit-user-select: none }
+.react-flow__renderer { position: absolute; inset: 0; z-index: 4; touch-action: none }
+.react-flow__pane, .react-flow__renderer > canvas { position: absolute; inset: 0; width: 100%; height: 100% }
+.react-flow__renderer > canvas { pointer-events: none }
+.react-flow__pane.draggable { cursor: grab }
+.react-flow__pane.dragging { cursor: grabbing }
+.react-flow__pane.over-edge { cursor: pointer }
+.react-flow__viewport, .react-flow__nodes { position: absolute; top: 0; left: 0; width: 100%; height: 100% }
+.react-flow__viewport { transform-origin: 0 0; pointer-events: none }
+.react-flow__node { position: absolute; top: 0; left: 0; box-sizing: border-box; pointer-events: all; cursor: default }
+.react-flow__node.selectable { cursor: pointer }
+.react-flow__node.draggable { cursor: grab }
+.react-flow__node.draggable.dragging { cursor: grabbing }
+.react-flow__edges, .react-flow__connectionline { position: absolute; overflow: visible; pointer-events: none }
+.react-flow__connectionline { z-index: 1001 }
+.react-flow__edge-path, .react-flow__connection-path { fill: none; stroke: var(--xy-edge-stroke, #b1b1b7); stroke-width: var(--xy-edge-stroke-width, 1) }
+.react-flow__edge.selected .react-flow__edge-path { stroke: var(--xy-edge-stroke-selected, #555) }
+.react-flow__edge.animated .react-flow__edge-path { stroke-dasharray: 5; animation: blood-flow-dash .5s linear infinite }
+.react-flow__edge-text { font-size: 10px; text-anchor: middle; dominant-baseline: central; paint-order: stroke; stroke: #fff; stroke-width: 4px }
+@keyframes blood-flow-dash { from { stroke-dashoffset: 10 } }
+.react-flow__handle { position: absolute; min-width: 5px; min-height: 5px; pointer-events: none }
+.react-flow__handle.connectable { pointer-events: all; cursor: crosshair }
+.react-flow__handle-top { top: 0; left: 50%; transform: translate(-50%, -50%) }
+.react-flow__handle-bottom { bottom: 0; left: 50%; transform: translate(-50%, 50%) }
+.react-flow__handle-left { left: 0; top: 50%; transform: translate(-50%, -50%) }
+.react-flow__handle-right { right: 0; top: 50%; transform: translate(50%, -50%) }
+.react-flow__selection, .react-flow__nodesselection-rect { position: absolute; top: 0; left: 0; box-sizing: border-box;
+  background: rgba(0, 89, 220, .08); border: 1px dotted rgba(0, 89, 220, .8) }
+.react-flow__selection { pointer-events: none; z-index: 6 }
+.react-flow__nodesselection-rect { transform-origin: 0 0; z-index: 3; cursor: grab; outline: none }

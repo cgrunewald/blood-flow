@@ -1,6 +1,6 @@
 /// Geometry exports. Results are numbers; the host turns them into SVG path text, because React
 /// Flow's paths use JavaScript's own number formatting.
-namespace bs
+namespace bf
 
 fn put_label(l: Label, mut out: [f64]) {
     out[0] = l.x
@@ -10,7 +10,7 @@ fn put_label(l: Label, mut out: [f64]) {
 }
 
 /// Writes the label, then both control points: 8 numbers.
-@export("bs_bezier")
+@export("bf_bezier")
 pub fn abi_bezier(ax: f64, ay: f64, sa: u32, bx: f64, by: f64, sb: u32, curvature: f64, mut out: [f64]) {
     let r: (Pt, Pt, Label) = bezier(Pt { x: ax, y: ay }, Side.from_code(sa), Pt { x: bx, y: by }, Side.from_code(sb), curvature)
     put_label(r.2, mut out)
@@ -20,14 +20,14 @@ pub fn abi_bezier(ax: f64, ay: f64, sa: u32, bx: f64, by: f64, sb: u32, curvatur
     out[7] = r.1.y
 }
 
-@export("bs_edge_center")
+@export("bf_edge_center")
 pub fn abi_edge_center(ax: f64, ay: f64, bx: f64, by: f64, mut out: [f64]) {
     put_label(edge_center(Pt { x: ax, y: ay }, Pt { x: bx, y: by }), mut out)
 }
 
 /// Writes the label, then per inner corner: 1 if rounded, bend start, corner, bend end. Returns
 /// the number of corners. `centre` flags: 1 = `cx` is set, 2 = `cy` is set. Needs 32 numbers.
-@export("bs_smooth_step")
+@export("bf_smooth_step")
 pub fn abi_smooth_step(
     ax: f64, ay: f64, sa: u32, bx: f64, by: f64, sb: u32,
     radius: f64, offset: f64, step: f64, centre: u32, cx: f64, cy: f64, mut out: [f64],
@@ -61,7 +61,7 @@ pub fn abi_smooth_step(
 }
 
 /// Writes x, y, zoom.
-@export("bs_fit")
+@export("bf_fit")
 pub fn abi_fit(
     x: f64, y: f64, w: f64, h: f64, width: f64, height: f64, min_zoom: f64, max_zoom: f64,
     top: f64, right: f64, bottom: f64, left: f64, mut out: [f64],
@@ -72,10 +72,10 @@ pub fn abi_fit(
     out[2] = v.2
 }
 
-@export("bs_inside")
-pub fn abi_inside(h: u64, x: f64, y: f64, w: f64, ht: f64, tx: f64, ty: f64, zoom: f64, partially: u32, mut out: [u32]) -> u32 {
+@export("bf_inside")
+pub fn abi_inside(h: u64, x: f64, y: f64, w: f64, ht: f64, tx: f64, ty: f64, zoom: f64, partially: u32, selectable: u32, mut out: [u32]) -> u32 {
     let f: Flow = std.hot.box_take<Flow>(h)
-    let n: u32 = f.inside(Rect { x, y, w, h: ht }, tx, ty, zoom, partially != 0, mut out).to_u32()
+    let n: u32 = f.inside(Rect { x, y, w, h: ht }, tx, ty, zoom, partially != 0, selectable != 0, mut out).to_u32()
     std.hot.box_put<Flow>(h, move f)
     n
 }

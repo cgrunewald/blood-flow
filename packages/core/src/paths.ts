@@ -9,14 +9,14 @@ const CODE: Record<Side, number> = { left: 0, top: 1, right: 2, bottom: 3 };
 export function bezierPath(e: Exports, s: Scratch, p: Ends & { curvature?: number }): PathResult {
   const { sourceX: ax, sourceY: ay, targetX: bx, targetY: by } = p;
   s.reserve(64);
-  e.bs_bezier(ax, ay, CODE[p.sourcePosition ?? 'bottom'], bx, by, CODE[p.targetPosition ?? 'top'], p.curvature ?? 0.25, s.ptr, 8);
+  e.bf_bezier(ax, ay, CODE[p.sourcePosition ?? 'bottom'], bx, by, CODE[p.targetPosition ?? 'top'], p.curvature ?? 0.25, s.ptr, 8);
   const o = s.f64(8);
   return [`M${ax},${ay} C${o[4]},${o[5]} ${o[6]},${o[7]} ${bx},${by}`, o[0], o[1], o[2], o[3]];
 }
 
 export function straightPath(e: Exports, s: Scratch, { sourceX: ax, sourceY: ay, targetX: bx, targetY: by }: Ends): PathResult {
   s.reserve(32);
-  e.bs_edge_center(ax, ay, bx, by, s.ptr, 4);
+  e.bf_edge_center(ax, ay, bx, by, s.ptr, 4);
   const o = s.f64(4);
   return [`M ${ax},${ay}L ${bx},${by}`, o[0], o[1], o[2], o[3]];
 }
@@ -27,7 +27,7 @@ export function smoothStepPath(e: Exports, s: Scratch, p: SmoothStepParams): Pat
   const { sourceX: ax, sourceY: ay, targetX: bx, targetY: by, centerX, centerY } = p;
   s.reserve(256);
   const flags = (centerX == null ? 0 : 1) | (centerY == null ? 0 : 2);
-  const n = e.bs_smooth_step(ax, ay, CODE[p.sourcePosition ?? 'bottom'], bx, by, CODE[p.targetPosition ?? 'top'],
+  const n = e.bf_smooth_step(ax, ay, CODE[p.sourcePosition ?? 'bottom'], bx, by, CODE[p.targetPosition ?? 'top'],
     p.borderRadius ?? 5, p.offset ?? 20, p.stepPosition ?? 0.5, flags, centerX ?? 0, centerY ?? 0, s.ptr, 32) >>> 0;
   const o = s.f64(32);
   let path = `M${ax} ${ay}`;
