@@ -1,4 +1,4 @@
-// Prints the README's benchmark tables from saved runs: node bench/table.mjs d-a d-b d-c d-d m3
+// Prints the README's benchmark tables from saved runs: node bench/table.mjs q-nested q-orgchart q-grid10000
 // Each cell is ours against React Flow's, taking for each column the better of React Flow's two settings.
 import { readFileSync } from 'node:fs';
 const rows = process.argv.slice(2).flatMap((t) => JSON.parse(readFileSync(new URL(`results/${t}.json`, import.meta.url))).rows);

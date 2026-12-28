@@ -310,6 +310,15 @@ Known weak spots:
 - At zoom 0.2, zooming and dragging still drop frames (p95 33 ms, against 50 and 33 ms) because about 2,000 DOM nodes are on screen. GPU boxes for tiny nodes should fix this.
 - Raised edges are SVG. Selecting thousands of nodes while zoomed far out puts every visible edge in SVG.
 
+### Many kinds of diagram: done
+
+- **17 kinds compared with React Flow** (`conformance/diagrams.mjs`): trees, nested groups, lanes, tables, dense graphs and more, over 136 steps and 9,776 values. All equal.
+- **Very detailed nodes** (`conformance/detailed.mjs`): forms, lists, drag handles and sections that open. All equal.
+- **Added on the way:** arrowheads on the GPU, clickable label boxes, a controlled viewport, `ViewportPortal`, and `useViewport` with a selector.
+- **Diagrams of up to 500 nodes stay mounted,** and the browser skips painting nodes that are off screen. Larger ones unmount them.
+- **Faster than React Flow's better setting in every row at 1,000 nodes and above;** the tables are in the README. Slower: zooming 200 very detailed nodes with only visible ones mounted, and opening 100 nodes.
+- **One deliberate difference:** an edge can be clicked across its full width. In Chromium, React Flow's clickable strip is lopsided.
+
 ### Blood's own UI framework: working
 
 `native/` is a widget for `ui`, and `examples/native` is an all-Blood app hosted by `ui.web`. It pans, zooms, drags (selections, children, extents, parent growth, auto-pan), box-selects, connects, deletes and nudges. Edges are bezier, straight, step or smooth, and can be animated.

@@ -54,7 +54,7 @@ for (let rep = 0; rep < reps; rep++) for (const kind of kinds) for (const n of s
     const lib = variant.startsWith('rf') ? 'rf' : 'bf';
     const t0 = performance.now();
     const grid = kind === 'grid';
-    await page.goto(`http://localhost:4197/?lib=${lib}&zoom=${z}&visible=${variant === 'rf-visible' ? 1 : 0}&${grid ? `n=${n}` : `diagram=${kind}&size=${n}&centre=1`}`);
+    await page.goto(`http://localhost:4197/?lib=${lib}&zoom=${z}&visible=${variant.endsWith('-visible') ? 1 : 0}&${grid ? `n=${n}` : `diagram=${kind}&size=${n}&centre=1`}`);
     await page.waitForSelector(grid ? '[data-id=n0]' : '.react-flow__node', { timeout: 60000 });
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     const load = performance.now() - t0;

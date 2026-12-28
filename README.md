@@ -72,8 +72,8 @@ Nodes can hold forms, scrolling lists, sections that open and hundreds of elemen
 
 - `nodrag` on a control keeps a press from dragging the node, and `nowheel` on a list lets it scroll.
 - `dragHandle: '.header'` on a node makes only its header drag it.
-- `useViewport().zoom` lets a node show less, in larger type, when it is far away.
-- Diagrams of up to 500 nodes keep every node mounted, so typed text and scroll positions survive leaving the screen. Larger ones remove nodes that are off screen, which forgets them. Pass `onlyRenderVisibleElements={false}` to keep them all, or keep such state in `data`.
+- `useViewport((v) => v.zoom < 0.4)` lets a node show less, in larger type, when it is far away, and only re-renders it when that answer changes. (React Flow 13 has the same thing as `useViewportStore`.)
+- Diagrams of up to 500 nodes keep every node mounted, so typed text and scroll positions survive leaving the screen; the browser skips painting the ones off screen. Pass `onlyRenderVisibleElements` for the lowest cost per frame if your nodes keep nothing. Larger ones remove nodes that are off screen, which forgets them. Pass `onlyRenderVisibleElements={false}` to keep them all, or keep such state in `data`.
 
 ### Nested groups
 
@@ -193,7 +193,46 @@ These comparisons run without a GPU, so that edges can be read as SVG. WebGPU ed
 <td><img src="docs/network.png" alt="Network"></td><td><img src="docs/dependencies.png" alt="Dependency graph"></td>
 </tr></table>
 
-<!-- benchmarks -->
+## Benchmarks
+
+blood-flow against React Flow 13.1.0. Pan, zoom and drag are milliseconds of main-thread work per frame; load is the time until the first full picture. Lower is better, and bold marks where blood-flow is ahead.
+
+React Flow is measured both with and without `onlyRenderVisibleElements`, and **each cell uses whichever was faster**. blood-flow runs on its defaults.
+
+| Diagram | Nodes | Pan | Zoom | Drag | Load |
+|---|---|---|---|---|---|
+| nested | 1,000 | **1.5** vs 1.8 | **1.3** vs 1.4 | **1.5** vs 2 | **91** vs 159 ms |
+| deep | 1,000 | **1.3** vs 2 | **1.1** vs 1.5 | **1.7** vs 2.6 | **95** vs 165 ms |
+| orgchart | 1,000 | **2.2** vs 2.9 | **1.9** vs 2 | **3.1** vs 3.5 | **95** vs 181 ms |
+| mindmap | 1,000 | **1.9** vs 2.6 | **1.5** vs 1.7 | **2.6** vs 3 | **95** vs 180 ms |
+| swimlanes | 1,000 | **1.9** vs 2.3 | **1.8** vs 2.1 | **2.9** vs 3.3 | **100** vs 242 ms |
+| database | 1,000 | **1.9** vs 2 | **1.2** vs 1.6 | **2.1** vs 2.2 | **294** vs 386 ms |
+| dependencies | 1,000 | **1.2** vs 2.8 | **1.8** vs 2.7 | **2.5** vs 3.2 | **96** vs 200 ms |
+| network | 1,000 | **2** vs 3.4 | **2.3** vs 3.1 | **2.7** vs 3.6 | **97** vs 206 ms |
+| grid | 100 | **1.8** vs 2 | 1.2 vs 1.2 | **2.3** vs 2.9 | 98 vs 83 ms |
+| grid | 1,000 | **1.9** vs 2.9 | **1.7** vs 2.1 | **2.4** vs 3.9 | **95** vs 206 ms |
+| grid | 10,000 | **1.9** vs 4.5 | **2.1** vs 3.5 | **3** vs 7.8 | **103** vs 1244 ms |
+
+At 1,000 nodes and above blood-flow does less work in every row. The gap is widest at 10,000 nodes: it opens **12 times** as fast, and pans with less than half the work. Without `onlyRenderVisibleElements`, React Flow's own default, 10,000 nodes take it 51 ms a frame to pan and frames are dropped; blood-flow needs no setting.
+
+Up to 1,000 nodes both libraries hold the display's 60 frames a second, so what you gain there is time left for your own code, not a visibly smoother picture. At 100 nodes React Flow opens faster (83 against 98 ms), probably because blood-flow also has a wasm file to load.
+
+### Benchmark of very detailed nodes
+
+200 nodes of about 110 elements each, with forms, lists and handles. Up to 500 nodes blood-flow keeps every node mounted, so that typed text and scroll positions survive. React Flow does the same unless told otherwise, so both ways are compared.
+
+| | Pan | Zoom | Drag | Load |
+|---|---|---|---|---|
+| Every node kept: blood-flow (default) | **2.5** | **3.0** | **3.6** | **297 ms** |
+| Every node kept: React Flow (default) | 12.0 | 6.9 | 8.6 | 445 ms |
+| Only visible ones: blood-flow | 2.0 | 2.2 | **2.3** | **291 ms** |
+| Only visible ones: React Flow | **1.9** | **1.7** | 3.0 | 365 ms |
+
+With only visible nodes mounted, React Flow is ahead on zooming and about level on panning.
+
+### How it was measured
+
+Production builds in Chromium with hardware WebGPU, a 1280×800 window on a 60 Hz display, at zoom 1. Each cell is the mean of 3 runs, with the libraries taking turns. Single runs typically land within 0.4 ms of their mean (1.3 ms at worst), so treat differences of 0.4 ms or less, which includes many of the zoom cells and all of `database` but its load time, as close to a tie. The machine was also doing light other work; the benchmark had half of its cores. Raw numbers are in [bench/results](bench/results) (`q-*`), and `node bench/run.mjs` repeats them.
 
 ## Commands
 
