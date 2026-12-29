@@ -6,7 +6,7 @@
 
 [Benchmarks](#benchmarks) · [Get started](#get-started) · [Examples](#examples) · [What works](#what-works) · [How it is tested](#how-it-is-tested)
 
-[![Watch the film: 47 seconds, with sound](docs/film.png)](film/blood-flow.mp4)
+[![Watch the film: 49 seconds, with sound](docs/film.png)](film/blood-flow.mp4)
 
 </div>
 
@@ -17,7 +17,7 @@ blood-flow draws diagrams of nodes and edges. The core is written in [Blood](htt
 
 - **Fast.** 10,000 nodes open in 103 ms, against 1,244 ms for [React Flow](https://reactflow.dev), and pan with less than half the work per frame. [All the numbers](#benchmarks), including the ones where React Flow wins.
 - **Automatic layout is built in.** 1,000 nodes in groups are arranged in 15 ms, against 2,054 ms for ELK and 6,507 ms for dagre, with fewer crossings than either. [How they compare](#benchmark-of-automatic-layout).
-- **Familiar.** Props, node and edge fields and CSS classes use React Flow's names. Trying it on existing code can start with changing the import.
+- **Familiar.** Props, node and edge fields and CSS classes use React Flow's names. Code written for it needs few changes.
 - **Your components are the nodes.** Any React component works, including forms, lists and nodes with hundreds of elements.
 - **React is optional.** The same core runs in plain JavaScript and in `ui`, Blood's own UI framework.
 - **Checked against the original.** 17 kinds of diagram and 210 interaction sequences run in both libraries with the same input, and the results are equal.
@@ -41,12 +41,11 @@ Add `?diagram=nested&lib=bf` to the address to see one of the test diagrams, or 
 
 ## Examples
 
+The packages aren't on npm yet, so the examples leave their imports out. Everything for React comes from [packages/react](packages/react), and `Flow`, `layout` and the rest that works without React from [packages/core](packages/core), as does `style.css`, which every diagram needs. [examples/gallery](examples/gallery) is an app in this repository that uses both.
+
 ### React
 
 ```tsx
-import { addEdge, BloodFlow, useEdgesState, useNodesState } from '@blood-flow/react';
-import '@blood-flow/core/style.css';
-
 const initialNodes = [
   { id: 'a', position: { x: 0, y: 0 }, data: { label: 'Order received' } },
   { id: 'b', position: { x: 0, y: 120 }, data: { label: 'Pack' } },
@@ -65,15 +64,13 @@ export function Diagram() {
 }
 ```
 
-Props, node and edge fields, and CSS classes use React Flow's names. `ReactFlow`, `Node` and `Edge` are exported as well, so trying it on existing code can start with changing the import.
+Props, node and edge fields, and CSS classes use React Flow's names. `ReactFlow`, `Node` and `Edge` are exported as well, so code written for React Flow needs few changes.
 
 ### Your own nodes
 
 A node is any React component. Put a `Handle` wherever an edge may attach.
 
 ```tsx
-import { Handle, type NodeProps } from '@blood-flow/react';
-
 function Table({ data }: NodeProps<{ name: string; columns: string[] }>) {
   return (
     <div className="table">
@@ -164,7 +161,7 @@ const { layout, fitView } = useReactFlow();
 <button onClick={async () => { await layout({ direction: 'right', duration: 300 }); fitView(); }}>Tidy up</button>
 ```
 
-`flow.layout()` does the same without React, and `await layout(nodes, edges, options)` from `@blood-flow/core` works without a diagram on screen. It returns the nodes and the points that long edges should pass. Your own edge components receive their way as `route`; `getRoutedPath(type, props, props.route)` turns it into a path.
+`flow.layout()` does the same without React, and `await layout(nodes, edges, options)` from `packages/core` works without a diagram on screen. It returns the nodes and the points that long edges should pass. Your own edge components receive their way as `route`; `getRoutedPath(type, props, props.route)` turns it into a path.
 
 ### Edges
 
@@ -182,8 +179,6 @@ Curved and straight edges, with or without arrowheads, are drawn by the GPU. You
 ### Your own edges, and resizing
 
 ```tsx
-import { addEdge, BaseEdge, BloodFlow, EdgeLabelRenderer, getBezierPath, NodeResizer, reconnectEdge, useReactFlow } from '@blood-flow/react';
-
 function Cut(props) {
   const { deleteElements } = useReactFlow();
   const [path, x, y] = getBezierPath(props);
@@ -215,7 +210,7 @@ With `onReconnect`, an edge's ends can be dragged to another handle. (Keep `edge
 </BloodFlow>
 ```
 
-The minimap is one canvas instead of an SVG element per node. Without React, `createBackground`, `createMiniMap` and `createControls` make the same things. For the look of React Flow's default theme, import `@blood-flow/core/theme.css` too.
+The minimap is one canvas instead of an SVG element per node. Without React, `createBackground`, `createMiniMap` and `createControls` make the same things. For the look of React Flow's default theme, load `packages/core/theme.css` too.
 
 ### Your own viewport, and things drawn over the diagram
 
@@ -230,9 +225,6 @@ const [viewport, setViewport] = useState({ x: 0, y: 0, zoom: 1 });
 ### Without React
 
 ```ts
-import { createHandle, Flow, renderNodes } from '@blood-flow/core';
-import '@blood-flow/core/style.css';
-
 let nodes = [{ id: 'a', position: { x: 0, y: 0 }, data: { label: 'A' } }, { id: 'b', position: { x: 200, y: 80 }, data: { label: 'B' } }];
 const flow = await Flow.create(document.getElementById('diagram'), {
   onNodesChange: (changes) => flow.setNodes((nodes = changes.applyTo(nodes))),
@@ -250,13 +242,12 @@ flow.fitView();
 `<BloodFlow>` renders to HTML with React's server functions: nodes and edges, your own types of both, arranged by `autoLayout` if you use it. In the browser the same picture stays up until the live diagram takes over.
 
 ```tsx
-import { ready } from '@blood-flow/core';
 await ready();   // once, before the first render: it loads the core that works out the edges
 
 renderToString(<BloodFlow nodes={nodes} edges={edges} width={800} height={500} fitView />);
 ```
 
-A server can't measure, so give nodes a `width` and `height`, and `handles` if their edges should show. `fitView` needs the diagram's own `width` and `height`. If your server code is bundled, tell `ready` where the core is: `ready(import.meta.resolve('@blood-flow/core/core.wasm'))`. With `autoLayout`, every node that isn't a group needs a `width` and `height`, or the picture is left to the browser. Hooks such as `useInternalNode` and `useNodes` work in your nodes and edges there too.
+A server can't measure, so give nodes a `width` and `height`, and `handles` if their edges should show. `fitView` needs the diagram's own `width` and `height`. If your server code is bundled, tell `ready` where the core is: pass it the address of `packages/core/core.wasm`. With `autoLayout`, every node that isn't a group needs a `width` and `height`, or the picture is left to the browser. Hooks such as `useInternalNode` and `useNodes` work in your nodes and edges there too.
 
 ### In Blood's own UI
 
@@ -397,7 +388,7 @@ Production builds in Chromium with hardware WebGPU, a 1280×800 window on a 60 H
 
 ## The film
 
-[film/blood-flow.mp4](film/blood-flow.mp4) is written in Blood too, with [Bloodshot](https://github.com/anomalyco/bloodshot): picture, music and all. Its 17 small diagrams are the layouts that the tests compare, and its figures are the ones in the tables above. `film/make.sh <bloodshot checkout>` renders it again. The headline typeface is Noto Serif Display (SIL Open Font License).
+[film/blood-flow.mp4](film/blood-flow.mp4) is written in Blood too, with [Bloodshot](https://github.com/anomalyco/bloodshot): picture, music and all. The beating heart is the demo at the top of this page, its 17 small diagrams are the layouts that the tests compare, and its figures are the ones in the tables above. `film/make.sh <bloodshot checkout>` renders it again. The headline typeface is Noto Serif Display (SIL Open Font License).
 
 ## Commands
 
@@ -424,3 +415,7 @@ node conformance/layout.mjs             # layout against dagre and ELK
 node bench/auto.mjs                     # layout in a page
 pnpm --filter gallery shoot             # the pictures in this file; needs ffmpeg
 ```
+
+## Licence
+
+[MIT](LICENSE). Parts come from React Flow and Blood, which are MIT too: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

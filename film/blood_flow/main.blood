@@ -25,15 +25,15 @@ priv const NIGHT: ui.Color = ui.Color.srgb(5u8, 1u8, 2u8, 1.0)
 // Shots, in beats of half a second.
 priv const B_TITLE: u64 = 0
 priv const B_WHAT: u64 = 10
-priv const B_IMPORT: u64 = 18
-priv const B_KINDS: u64 = 26
-priv const B_OPEN: u64 = 38
-priv const B_PAN: u64 = 50
-priv const B_DRAG: u64 = 60
-priv const B_NEST: u64 = 68
-priv const B_WHERE: u64 = 76
-priv const B_END: u64 = 84
-priv const B_STOP: u64 = 94
+priv const B_BODY: u64 = 18
+priv const B_KINDS: u64 = 30
+priv const B_OPEN: u64 = 42
+priv const B_PAN: u64 = 54
+priv const B_DRAG: u64 = 64
+priv const B_NEST: u64 = 72
+priv const B_WHERE: u64 = 80
+priv const B_END: u64 = 88
+priv const B_STOP: u64 = 98
 
 priv fn clock() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(120.0) }
 priv fn at(beat: f32) -> f32 { beat * 0.5 }
@@ -243,9 +243,9 @@ priv fn spread(i: u64, n: u64, gone: f32) -> f32 {
 
 // ── 2. What it is ────────────────────────────────────────────────────────────────────────────────
 priv fn what(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, now: f32) {
-    let cam = shot_cam(now, B_WHAT, B_IMPORT)
+    let cam = shot_cam(now, B_WHAT, B_BODY)
     let b = B_WHAT.to_f32()
-    let stop = at(B_IMPORT.to_f32() + 9.0)
+    let stop = at(B_BODY.to_f32() + 9.0)
     word(film, mut v, mut stage, cam, "w1", "NODE", Line { x: 84.0, y: 96.0, size: 84.0, ink: HOT, start: at(b), stop }, now)
     word(film, mut v, mut stage, cam, "w2", "DIAGRAMS", Line { x: 84.0, y: 180.0, size: 84.0, ink: HOT, start: at(b + 1.0), stop }, now)
     word(film, mut v, mut stage, cam, "w3", "WRITTEN", Line { x: 84.0, y: 280.0, size: 62.0, ink: MID, start: at(b + 3.0), stop }, now)
@@ -278,50 +278,99 @@ priv fn what(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloods
     close(mut stage, v)
 }
 
-// ── 3. Change the import ─────────────────────────────────────────────────────────────────────────
-priv fn import_line(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, now: f32) {
-    let cam = shot_cam(now, B_IMPORT, B_KINDS)
-    let b = B_IMPORT.to_f32()
-    let stop = at(b + 30.0)
-    let title_x = 480.0 - film.serif.advance("CHANGE THE IMPORT", 66.0) * 0.5
-    word(film, mut v, mut stage, cam, "i1", "CHANGE THE IMPORT", Line { x: title_x, y: 108.0, size: 66.0, ink: HOT, start: at(b + 3.0), stop }, now)
+// ── 3. Blood flow ────────────────────────────────────────────────────────────────────────────────
+priv const VEIN: ui.Color = ui.Color.srgb(52u8, 78u8, 255u8, 1.0)
+priv const VEIN_CELL: ui.Color = ui.Color.srgb(176u8, 192u8, 255u8, 1.0)
 
-    let size: f32 = 23.0
-    let head = "import { ReactFlow } from "
-    let old = "'@xyflow/react'"
-    let new = "'@blood-flow/react'"
-    let x = 480.0 - film.mono.advance("import { ReactFlow } from '@blood-flow/react'", size) * 0.5
-    let x2 = x + film.mono.advance(head, size)
-    let y: f32 = 252.0
-    let sweep = whip(now, at(b + 3.0), 0.5)
-    let wide = film.mono.advance(new, size) + 12.0
-    open(mut stage, v, cam)
-    let shown = arrive(now, at(b), 0.4)
-    label(mut v, mut stage, "i_head", head, x, y, size, fade(HOT, shown))
-    label(mut v, mut stage, "i_old", old, x2, y, size, fade(HOT, shown * bloodshot.smoother((at(b + 3.5) - now) / 0.12)))
-    label(mut v, mut stage, "i_new", new, x2, y, size, fade(PALE, bloodshot.smoother((now - at(b + 3.5)) / 0.12)))
-    // A shutter crosses the name while it changes.
+/// A vessel of examples/gallery/src/body.tsx: it leaves and arrives on the same side, and swings out further the longer it is.
+/// Each has a sketch of its own, as one sketch holds only so many strokes.
+priv fn vessel(mut v: ui.View<bloodshot.PreviewMsg>, key: str, a: ui.canvas.Pt, b: ui.canvas.Pt, share: f32, artery: bool, grow: f32, now: f32) {
+    if grow <= 0.001 { return }
     let sk = bloodshot.Sketch.new()
-    if sweep > 0.0 && sweep < 1.0 {
-        let left = x2 - 6.0 + wide * ui.clamp01(sweep * 2.0 - 1.0)
-        let right = x2 - 6.0 + wide * ui.clamp01(sweep * 2.0)
-        sk.line(pt(left, y + 15.0), pt(right, y + 15.0), stroke(34.0, HOT))
-    }
-    let under = arrive(now, at(b + 4.0), 0.5)
-    if under > 0.01 { sk.line(pt(x2, y + 38.0), pt(x2 + (wide - 12.0) * under, y + 38.0), stroke(1.8, HOT)) }
-    paint(mut v, "i_art", sk)
-    let names: [str; 6] = ["nodes", "edges", "onConnect", "fitView", "useNodesState", "Handle"]
-    let cx = x
-    for i in 0..6 {
-        let on = arrive(now, at(b + 5.0 + i.to_f32() * 0.25), 0.3)
-        let w = film.mono.advance(names[i], 13.0) + 22.0
-        if on > 0.02 {
-            box(mut v, "i_b$i", cx, 344.0, w, 28.0, fade(DIM, 0.6 * on), fade(MID, on))
-            label(mut v, mut stage, "i_t$i", names[i], cx + 11.0, 349.0, 13.0, fade(PALE, on))
+    let side: f32 = if a.x > 640.0 { 1.0 } else { -1.0 }
+    let out = side * (46.0 + (b.y - a.y).abs() * 0.69)
+    let way: [ui.canvas.Pt; 4] = [a, pt(a.x + out, a.y), pt(b.x + out, b.y), b]
+    let ink = if artery { HOT } else { VEIN }
+    let w = 1.6 + share * 0.27
+    sk.cubic(way, stroke(w + 2.4, fade(ink, 0.20)).sliced(0.0, grow))
+    sk.cubic(way, stroke(w, fade(ink, 0.50)).sliced(0.0, grow))
+    // Cells, one step apart, that take half a second for a step.
+    let cells = std.num.max<f32>(((b.y - a.y).abs() / 17.0).round(), 6.0)
+    let step = now * 2.0 - (now * 2.0).floor()
+    for i in 0..cells.to_u64() {
+        let u = (i.to_f32() + step) / cells
+        let lit = ui.clamp01((grow - u) * 12.0) * ui.clamp01(u * 14.0) * ui.clamp01((1.0 - u) * 14.0)
+        if lit > 0.02 {
+            sk.cubic(way, stroke(1.6 + w * 0.3, fade(if artery { PALE } else { VEIN_CELL }, lit)).sliced(u, std.num.min<f32>(u + 0.16 / cells, 1.0)))
         }
-        cx += w + 10.0
     }
-    label(mut v, mut stage, "i_note", "same names, same types, same callbacks", x, 392.0, 13.0, fade(NOTE, arrive(now, at(b + 6.5), 0.4)))
+    paint(mut v, key, sk)
+}
+
+/// The circulation demo: five litres a minute, shared out as in a body at rest.
+priv fn body(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, now: f32) {
+    let cam = shot_cam(now, B_BODY, B_KINDS)
+    let b = B_BODY.to_f32()
+    let stop = at(b + 40.0)
+    word(film, mut v, mut stage, cam, "b1", "FIVE", Line { x: 60.0, y: 140.0, size: 84.0, ink: HOT, start: at(b + 1.0), stop }, now)
+    word(film, mut v, mut stage, cam, "b2", "LITRES", Line { x: 60.0, y: 224.0, size: 84.0, ink: HOT, start: at(b + 2.0), stop }, now)
+    word(film, mut v, mut stage, cam, "b3", "A MINUTE", Line { x: 62.0, y: 318.0, size: 50.0, ink: PALE, start: at(b + 3.0), stop }, now)
+
+    open(mut stage, v, cam)
+    let cx: f32 = 640.0
+    let half: f32 = 82.0
+    let wide: f32 = 98.0
+    let lungs: f32 = 48.0
+    let heart: f32 = 142.0
+    let names: [str; 7] = ["brain", "heart muscle", "liver and gut", "kidneys", "muscles", "skin", "the rest"]
+    let share: [f32; 7] = [15.0, 5.0, 25.0, 20.0, 20.0, 5.0, 10.0]
+    let t0 = at(b + 1.0)
+    let top_l = pt(cx - wide, heart - 22.0)
+    let top_r = pt(cx + wide, heart - 22.0)
+    let low_l = pt(cx - wide, heart + 20.0)
+    let low_r = pt(cx + wide, heart + 20.0)
+    // Out through the arteries, back through the veins, over the lungs.
+    for n in 0..7 {
+        let i = 6 - n
+        let y = 232.0 + i.to_f32() * 41.0
+        let from = t0 + i.to_f32() * 0.12
+        vessel(mut v, "b_out$i", low_r, pt(cx + half, y), share[i], true, whip(now, from, 0.8), now)
+        vessel(mut v, "b_in$i", pt(cx - half, y), low_l, share[i], false, whip(now, from + 0.6, 0.8), now)
+    }
+    vessel(mut v, "b_blue", top_l, pt(cx - half, lungs), 30.0, false, whip(now, t0 + 1.6, 0.6), now)
+    vessel(mut v, "b_red", pt(cx + half, lungs), top_r, 30.0, true, whip(now, t0 + 2.0, 0.6), now)
+
+    let on = arrive(now, at(b), 0.35)
+    box(mut v, "b_h", cx - wide, heart - 45.0, wide * 2.0, 90.0, fade(DIM, 0.9 * on), fade(HOT, on))
+    let air = arrive(now, t0 + 1.7, 0.35)
+    box(mut v, "b_a", cx - half, lungs - 16.0, half * 2.0, 32.0, fade(DIM, 0.75 * air), fade(MID, air))
+    label(mut v, mut stage, "b_al", "lungs", cx - half + 12.0, lungs - 9.0, 12.0, fade(PALE, air))
+    for i in 0..7 {
+        let y = 232.0 + i.to_f32() * 41.0
+        let come = arrive(now, t0 + 0.35 + i.to_f32() * 0.12, 0.35)
+        if come > 0.02 {
+            box(mut v, "b_o$i", cx - half, y - 15.0, half * 2.0, 30.0, fade(DIM, 0.75 * come), fade(MID, come))
+            label(mut v, mut stage, "b_l$i", names[i], cx - half + 12.0, y - 9.0, 12.0, fade(PALE, come))
+            let part = "${share[i].to_u64()}%"
+            label(mut v, mut stage, "b_s$i", part, cx + half - 12.0 - film.mono.advance(part, 12.0), y - 9.0, 12.0, fade(PALE, come))
+        }
+    }
+    // The heart, on every beat of the drum: two lobes that narrow to one point.
+    let since = (now * 2.0 - (now * 2.0).floor()) * 0.5
+    let beat = 1.0 + 0.16 * std.f32.exp(-since * 9.0)
+    let hs = 1.0 * beat * on
+    let hk = bloodshot.Sketch.new()
+    if on > 0.02 {
+        for i in 0..2 {
+            let dir: f32 = if i == 0 { -1.0 } else { 1.0 }
+            for k in 0..16 {
+                let u = k.to_f32() / 15.0
+                let p = pt(cx + dir * 12.5 * (1.0 - u) * hs, heart + (-10.0 + 33.0 * u) * hs)
+                hk.line(pt(p.x - 0.1, p.y), pt(p.x + 0.1, p.y), ui.canvas.StrokeStyle { width: mix(29.0, 2.0, u) * hs, ink: HOT, caps: ui.CAP_ROUND })
+            }
+        }
+    }
+    paint(mut v, "b_heart", hk)
     close(mut stage, v)
 }
 
@@ -656,8 +705,8 @@ impl bloodshot.Painter for Film {
                 ..bloodshot.gpu.CinemaGrade.crimson_halation()
             })
             if beat < B_WHAT.to_f32() { title(film, mut v, mut stage, now) }
-            else if beat < B_IMPORT.to_f32() { what(film, mut v, mut stage, now) }
-            else if beat < B_KINDS.to_f32() { import_line(film, mut v, mut stage, now) }
+            else if beat < B_BODY.to_f32() { what(film, mut v, mut stage, now) }
+            else if beat < B_KINDS.to_f32() { body(film, mut v, mut stage, now) }
             else if beat < B_OPEN.to_f32() { kinds(film, mut v, mut stage, now) }
             else if beat < B_PAN.to_f32() { open_race(film, mut v, mut stage, now) }
             else if beat < B_DRAG.to_f32() { pan_race(film, mut v, mut stage, now) }
@@ -679,17 +728,17 @@ priv fn sound() -> audio.Buffer {
     let glass = audio.Rack.glass_fm_pluck()
     let foley = audio.Rack.hardware_foley()
     // Bars of four beats: the pulse starts with the second shot and stops under the last.
-    sc.drums(kit, .Kick, 4u32, 21u32, "x...x...x...x...", "9...7...8...7...")
-    sc.drums(kit, .ClosedHat, 5u32, 21u32, "..x...x...x...xx", "..5...6...5...63")
-    sc.drums(kit, .Clap, 7u32, 21u32, "....x.......x...", "....6.......7...")
-    sc.bass(sub, 3u32, 21u32, "1~~.1.1.6~~.7.5.", "8~~.6.7.8~~.6.6.", 1, 12.0)
+    sc.drums(kit, .Kick, 4u32, 22u32, "x...x...x...x...", "9...7...8...7...")
+    sc.drums(kit, .ClosedHat, 5u32, 22u32, "..x...x...x...xx", "..5...6...5...63")
+    sc.drums(kit, .Clap, 7u32, 22u32, "....x.......x...", "....6.......7...")
+    sc.bass(sub, 3u32, 22u32, "1~~.1.1.6~~.7.5.", "8~~.6.7.8~~.6.6.", 1, 12.0)
     sc.pluck(glass, 1u32, 1u32, "..1...3...5...8.", "..5...5...5...6.", 4)
     sc.pluck(glass, 2u32, 2u32, "1...3...5...8...", "5...5...5...6...", 4)
-    sc.pluck(glass, 7u32, 9u32, "1.3.5.8.5.3.5.7.", "5.4.5.6.4.4.5.5.", 4)
-    sc.pluck(glass, 13u32, 21u32, "1..5..8..5..3.7.", "5..4..6..4..4.5.", 4)
-    sc.pluck(glass, 22u32, 23u32, "1...5...8.......", "6...5...6.......", 4)
+    sc.pluck(glass, 8u32, 10u32, "1.3.5.8.5.3.5.7.", "5.4.5.6.4.4.5.5.", 4)
+    sc.pluck(glass, 14u32, 22u32, "1..5..8..5..3.7.", "5..4..6..4..4.5.", 4)
+    sc.pluck(glass, 23u32, 24u32, "1...5...8.......", "6...5...6.......", 4)
     // Every shot lands with a hit; the names get the big ones.
-    let hits: [u64; 10] = [4, B_WHAT, B_IMPORT, B_KINDS, B_OPEN, B_PAN, B_DRAG, B_NEST, B_WHERE, B_END]
+    let hits: [u64; 10] = [4, B_WHAT, B_BODY, B_KINDS, B_OPEN, B_PAN, B_DRAG, B_NEST, B_WHERE, B_END]
     for i in 0..10 {
         let big = i == 0 || i == 9
         sc.boom(audio.BoomSpec { at_ns: g.beat_ns(hits[i]), midi: 26.0, vel: if big { 1.0 } else { 0.62 }, decay_ms: if big { 1500.0 } else { 520.0 } })
@@ -703,8 +752,12 @@ priv fn sound() -> audio.Buffer {
         sc.cue_ns(foley, .FoleyTick, a, -8.0, (i % 5).to_f32(), pan)
         sc.cue_ns(foley, .FoleyRatchet, c, -14.0, 3.0, pan)
     }
-    // The shutter over the import, the finishes of both races, the grab, the three landings.
-    sc.cue_ns(foley, .FoleyShutter, g.beat_ns(B_IMPORT + 3) + 200_000_000u64, -4.0, 0.0, 0.2)
+    // The heart: two soft thumps on each beat. Then the finishes of both races, the grab, the three landings.
+    for i in 1..12 {
+        let t = g.beat_ns(B_BODY + i)
+        sc.boom(audio.BoomSpec { at_ns: t, midi: 33.0, vel: 0.34, decay_ms: 130.0 })
+        sc.boom(audio.BoomSpec { at_ns: t + 140_000_000u64, midi: 36.0, vel: 0.22, decay_ms: 110.0 })
+    }
     let open_at = at(B_OPEN.to_f32() + 2.0)
     let pan_at = at(B_PAN.to_f32() + 2.0)
     let ends: [f32; 4] = [
@@ -728,8 +781,8 @@ priv fn sound() -> audio.Buffer {
 priv fn build_scene(path: str) -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
     let g = clock()
     let seq = bloodshot.Seq.new()
-    let marks: [u64; 10] = [B_TITLE, B_WHAT, B_IMPORT, B_KINDS, B_OPEN, B_PAN, B_DRAG, B_NEST, B_WHERE, B_END]
-    let names: [str; 10] = ["Title", "What", "Import", "Kinds", "Open", "Pan", "Drag", "Nest", "Where", "End"]
+    let marks: [u64; 10] = [B_TITLE, B_WHAT, B_BODY, B_KINDS, B_OPEN, B_PAN, B_DRAG, B_NEST, B_WHERE, B_END]
+    let names: [str; 10] = ["Title", "What", "Body", "Kinds", "Open", "Pan", "Drag", "Nest", "Where", "End"]
     let cuts: Vec<u64> = []
     // Each shot rushes in for half a second and out for a quarter.
     let whips: Vec<bloodshot.Span> = []
