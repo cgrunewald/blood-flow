@@ -1,0 +1,209 @@
+/// The ways that edges take around nodes after `arrange`. The same shapes as in the browser, from
+/// packages/core/src/route.ts.
+namespace bf.view
+
+/// What an edge passes: `len` points of `Canvas.stops` from `at` on. It holds for as long as the edge's
+/// nodes have the boxes `s` and `t`, or have both moved by the same distance.
+@derive(Copy)
+struct Way { on: bool = false, upright: bool = true, at: u64 = 0, len: u64 = 0, s: bf.Rect = NOWHERE, t: bf.Rect = NOWHERE }
+const NOWHERE: bf.Rect = bf.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
+/// How far an edge that leads back keeps from the node that it goes around.
+const CLEAR: f64 = 20.0
+
+fn close_by(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.5 }
+
+/// Keeps the bends of a layout.
+fn Canvas.set_ways(mut c: Canvas, l: bf.Layout, dir: u32) {
+    let n: u64 = c.flow.edges.len()
+    c.ways = Vec.filled<Way>(n, Way {})
+    c.stops.clear()
+    let upright: bool = dir == bf.DOWN || dir == bf.UP
+    let forward: bool = dir == bf.DOWN || dir == bf.RIGHT
+    let b: u64 = 0
+    for k in 0..n {
+        let at: u64 = c.stops.len()
+        while b < l.bends.len() && l.bends[b].edge.to_u64() == k {
+            c.stops.push(bf.Pt { x: l.bends[b].x, y: l.bends[b].y })
+            b += 1
+        }
+        let e: bf.Edge = c.flow.edges[k]
+        if e.s == e.t { continue }
+        let s: bf.Rect = c.flow.rect(e.s.to_u64())
+        let t: bf.Rect = c.flow.rect(e.t.to_u64())
+        let (first, last): (bf.Rect, bf.Rect) = if forward { (t, s) } else { (s, t) }
+        let back: bool = if upright { first.y + first.h <= last.y } else { first.x + first.w <= last.x }
+        let len: u64 = c.stops.len() - at
+        if len > 0 || back { c.ways[k] = Way { on: true, upright, at, len, s, t } }
+    }
+}
+
+/// How far the nodes of edge `k` have moved together since it got its way. Nothing if it has none now.
+fn Canvas.shift_of(c: Canvas, k: u64) -> Option<bf.Pt> {
+    if k >= c.ways.len() || !c.ways[k].on { return .None }
+    let w: Way = c.ways[k]
+    let s: bf.Rect = c.flow.rect(c.flow.edges[k].s.to_u64())
+    let t: bf.Rect = c.flow.rect(c.flow.edges[k].t.to_u64())
+    let d: bf.Pt = bf.Pt { x: s.x - w.s.x, y: s.y - w.s.y }
+    if close_by(t.x - w.t.x, d.x) && close_by(t.y - w.t.y, d.y) && close_by(s.w, w.s.w) && close_by(s.h, w.s.h) && close_by(t.w, w.t.w) && close_by(t.h, w.t.h) { .Some(d) } else { .None }
+}
+
+/// The way as corners, worked out for a diagram that runs down. One to the side is that with x and y swapped.
+struct Corners { start: Vec<bf.Pt>, middle: Vec<bf.Pt>, end: Vec<bf.Pt> }
+
+fn turn(p: bf.Pt, upright: bool) -> bf.Pt { if upright { p } else { bf.Pt { x: p.y, y: p.x } } }
+fn turn_box(r: bf.Rect, d: bf.Pt, upright: bool) -> bf.Rect {
+    let m: bf.Rect = bf.Rect { x: r.x + d.x, y: r.y + d.y, ..r }
+    if upright { m } else { bf.Rect { x: m.y, y: m.x, w: m.h, h: m.w } }
+}
+fn turn_side(s: bf.Side, upright: bool) -> bf.Side {
+    if upright { return s }
+    match s {
+        .Left => bf.Side.Top
+        .Top => bf.Side.Left
+        .Right => bf.Side.Bottom
+        .Bottom => bf.Side.Right
+    }
+}
+
+/// From a port to where the way to `next` is free. More than the port if that means going around the node.
+fn leave(p: bf.Pt, side: bf.Side, node: bf.Rect, next: bf.Pt) -> Vec<bf.Pt> {
+    let sign: f64 = if side == bf.Side.Top { -1.0 } else { 1.0 }
+    if side == bf.Side.Left || side == bf.Side.Right || (next.y - p.y) * sign >= 0.0 { return [p] }
+    let x: f64 = if next.x >= node.x + node.w / 2.0 { node.x + node.w + CLEAR } else { node.x - CLEAR }
+    let y: f64 = p.y + sign * CLEAR
+    [p, bf.Pt { x: p.x, y }, bf.Pt { x, y }, bf.Pt { x, y: if sign > 0.0 { node.y } else { node.y + node.h } }]
+}
+
+fn Canvas.corners(c: Canvas, k: u64, q: bf.Ends, d: bf.Pt) -> Corners {
+    let w: Way = c.ways[k]
+    let s: bf.Pt = turn(q.a, w.upright)
+    let t: bf.Pt = turn(q.b, w.upright)
+    let via: Vec<bf.Pt> = []
+    for i in w.at..w.at + w.len { via.push(turn(bf.Pt { x: c.stops[i].x + d.x, y: c.stops[i].y + d.y }, w.upright)) }
+    let start: Vec<bf.Pt> = leave(s, turn_side(q.sa, w.upright), turn_box(w.s, d, w.upright), if via.len() > 0 { via[0] } else { t })
+    let last: Vec<bf.Pt> = leave(t, turn_side(q.sb, w.upright), turn_box(w.t, d, w.upright), if via.len() > 0 { via[via.len() - 1] } else { s })
+    let end: Vec<bf.Pt> = []
+    for i in 0..last.len() { end.push(last[last.len() - 1 - i]) }
+    let middle: Vec<bf.Pt> = [start[start.len() - 1]]
+    for p in via { middle.push(p) }
+    middle.push(end[0])
+    Corners { start: move start, middle: move middle, end: move end }
+}
+
+fn add_piece(mut out: Vec<bf.Ends>, upright: bool, a: bf.Pt, sa: bf.Side, b: bf.Pt, sb: bf.Side) {
+    if std.f64.abs(a.x - b.x) + std.f64.abs(a.y - b.y) <= 0.01 { return }
+    out.push(bf.Ends { a: turn(a, upright), sa: turn_side(sa, upright), b: turn(b, upright), sb: turn_side(sb, upright) })
+}
+fn add_along(mut out: Vec<bf.Ends>, upright: bool, a: bf.Pt, b: bf.Pt) {
+    if b.y >= a.y { add_piece(mut out, upright, a, .Bottom, b, .Top) } else { add_piece(mut out, upright, a, .Top, b, .Bottom) }
+}
+
+/// Around a node, from its port `p` past the outer corner `q` to `r`: a half circle beyond the port, and
+/// back past the node.
+fn around(p: bf.Pt, q: bf.Pt, r: bf.Pt) -> Vec<bf.Ends> {
+    let out: bf.Side = if q.y > p.y { bf.Side.Bottom } else { bf.Side.Top }
+    let half: bf.Pt = bf.Pt { x: (p.x + q.x) / 2.0, y: q.y }
+    let beside: bf.Pt = bf.Pt { x: q.x, y: p.y }
+    let on: bf.Side = if q.x > p.x { bf.Side.Right } else { bf.Side.Left }
+    [bf.Ends { a: p, sa: out, b: half, sb: opposite(on) }, bf.Ends { a: half, sa: on, b: beside, sb: out }, bf.Ends { a: beside, sa: opposite(out), b: r, sb: out }]
+}
+
+/// The stretches that edge `k` is drawn as: curves, or lines for a straight edge. One if nothing is in its way.
+fn Canvas.pieces(c: Canvas, k: u64, q: bf.Ends) -> Vec<bf.Ends> {
+    let .Some(d) = c.shift_of(k) else { return [q] }
+    let up: bool = c.ways[k].upright
+    let m: Corners = c.corners(k, q, d)
+    let out: Vec<bf.Ends> = []
+    if c.flow.edges[k].kind == bf.KIND_STRAIGHT {
+        let all: Vec<bf.Pt> = m.points()
+        for i in 1..all.len() { add_along(mut out, up, all[i - 1], all[i]) }
+        return out
+    }
+    if m.start.len() > 1 { for x in around(m.start[0], m.start[2], m.start[3]) { add_piece(mut out, up, x.a, x.sa, x.b, x.sb) } }
+    for i in 1..m.middle.len() { add_along(mut out, up, m.middle[i - 1], m.middle[i]) }
+    if m.end.len() > 1 {
+        let list: Vec<bf.Ends> = around(m.end[3], m.end[1], m.end[0])
+        for i in 0..3u64 { add_piece(mut out, up, list[2 - i].b, list[2 - i].sb, list[2 - i].a, list[2 - i].sa) }
+    }
+    out
+}
+
+/// Every corner once, from port to port.
+fn Corners.points(m: Corners) -> Vec<bf.Pt> {
+    let all: Vec<bf.Pt> = []
+    for p in m.start { all.push(p) }
+    for i in 1..m.middle.len() - 1 { all.push(m.middle[i]) }
+    for p in m.end { all.push(p) }
+    all
+}
+
+/// The corners of a stepped edge.
+fn Canvas.steps(c: Canvas, k: u64, q: bf.Ends) -> Vec<bf.Pt> {
+    let .Some(d) = c.shift_of(k) else {
+        return bf.step_points(q.a, q.sa, q.b, q.sb, bf.StepOptions { center_x: .None, center_y: .None, offset: 20.0, step: 0.5 }).0
+    }
+    let up: bool = c.ways[k].upright
+    let m: Corners = c.corners(k, q, d)
+    let all: Vec<bf.Pt> = []
+    for i in 0..m.start.len() - 1 { all.push(turn(m.start[i], up)) }
+    for i in 0..m.middle.len() {
+        let p: bf.Pt = m.middle[i]
+        all.push(turn(p, up))
+        if i + 1 == m.middle.len() || close_by(p.x * 50.0, m.middle[i + 1].x * 50.0) { continue }
+        let y: f64 = (p.y + m.middle[i + 1].y) / 2.0
+        all.push(turn(bf.Pt { x: p.x, y }, up))
+        all.push(turn(bf.Pt { x: m.middle[i + 1].x, y }, up))
+    }
+    for i in 1..m.end.len() { all.push(turn(m.end[i], up)) }
+    all
+}
+
+/// The whole edge as short straight lines, for its moving dashes and for finding it under the pointer.
+fn Canvas.outline(c: Canvas, k: u64, q: bf.Ends, parts: u64) -> Vec<bf.Pt> {
+    let kind: u32 = c.flow.edges[k].kind
+    if kind != bf.KIND_BEZIER && kind != bf.KIND_STRAIGHT { return c.steps(k, q) }
+    let line: Vec<bf.Pt> = [q.a]
+    for e in c.pieces(k, q) {
+        if kind == bf.KIND_STRAIGHT { line.push(e.b); continue }
+        let m: (bf.Pt, bf.Pt, bf.Label) = bf.bezier(e.a, e.sa, e.b, e.sb, 0.25)
+        for i in 1..=parts {
+            let t: f64 = i.to_f64() / parts.to_f64()
+            let u: f64 = 1.0 - t
+            let k0: f64 = u * u * u
+            let k1: f64 = 3.0 * u * u * t
+            let k2: f64 = 3.0 * u * t * t
+            let k3: f64 = t * t * t
+            line.push(bf.Pt { x: k0 * e.a.x + k1 * m.0.x + k2 * m.1.x + k3 * e.b.x, y: k0 * e.a.y + k1 * m.0.y + k2 * m.1.y + k3 * e.b.y })
+        }
+    }
+    line
+}
+
+/// The topmost edge within `radius` of `p`, or `bf.NONE`.
+pub fn Canvas.edge_at(c: Canvas, p: bf.Pt, radius: f64) -> u32 {
+    let below: u32 = bf.NONE
+    // The core only knows the direct line of an edge that takes another way.
+    let found: u32 = c.flow.edge_at(p, radius, below)
+    while found != bf.NONE && c.shift_of(found.to_u64()) is .Some(_) { found = c.flow.edge_at(p, radius, found) }
+    for r in 0..c.ways.len() {
+        let k: u64 = c.ways.len() - 1 - r
+        if found != bf.NONE && k <= found.to_u64() { break }
+        if !c.ways[k].on || c.shift_of(k) is .None { continue }
+        let .Some(q) = c.flow.ends(c.flow.edges[k]) else { continue }
+        let line: Vec<bf.Pt> = c.outline(k, q, 12)
+        for i in 1..line.len() { if bf.segment_distance(p, line[i - 1], line[i]) <= radius { return k.to_u32() } }
+    }
+    found
+}
+
+/// Whether the way of an edge comes past the pane, even if both its nodes are outside.
+fn Canvas.passes(c: Canvas, k: u64, size: ui.Size) -> bool {
+    let .Some(d) = c.shift_of(k) else { return false }
+    let w: Way = c.ways[k]
+    if w.len == 0 { return false }
+    let b: bf.Extent = bf.NOWHERE
+    for i in w.at..w.at + w.len { b = b.cover(bf.Rect { x: c.stops[i].x + d.x, y: c.stops[i].y + d.y, w: 0.0, h: 0.0 }) }
+    let v: bf.View = c.flow.view
+    b.x0 * v.zoom + v.x <= size.w.to_f64() && b.x1 * v.zoom + v.x >= 0.0 && b.y0 * v.zoom + v.y <= size.h.to_f64() && b.y1 * v.zoom + v.y >= 0.0
+}

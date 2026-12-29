@@ -42,6 +42,8 @@ fn App.load(mut a: App, count: u64, size: ui.Size) {
             bf.view.EdgeSpec { source: 1, target: 3, kind: .Smooth, arrow: .Open },
             bf.view.EdgeSpec { source: 2, target: 5, animated: true },
             bf.view.EdgeSpec { source: 3, target: 6, kind: .Step, arrow: .Closed },
+            bf.view.EdgeSpec { source: 1, target: 6, arrow: .Open },
+            bf.view.EdgeSpec { source: 6, target: 1, arrow: .Open },
         ])
     } else {
         let side: u64 = std.f64.ceil(std.f64.sqrt(count.to_f64())).to_u64()
@@ -62,6 +64,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     let size: ui.Size = ui.Size { w: v.width(), h: v.height() }
     v.key(.Char { ch: 'x' }, ui.Mods {}, .Delete)
     v.key(.Char { ch: 'f' }, ui.Mods {}, .Fit { size })
+    v.key(.Char { ch: 'a' }, ui.Mods {}, .Arrange { size })
     let title: ui.StyleId = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xededf0, 1.0)) })
     let chip: ui.StyleId = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(0x333338, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x47474f, 1.0))
@@ -81,7 +84,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             v.button_styled("k1", "1,000 nodes", chip, .Load { count: 1000, size })
             v.button_styled("k10", "10,000 nodes", chip, .Load { count: 10000, size })
             v.button_styled("fit", "Fit (F)", chip, .Fit { size })
-            v.button_styled("arrange", "Arrange", chip, .Arrange { size })
+            v.button_styled("arrange", "Arrange (A)", chip, .Arrange { size })
             v.button_styled("del", "Delete (X)", chip, .Delete)
             v.button_styled("box", if a.canvas.select_on_drag { "Dragging selects" } else { "Dragging pans" }, chip, .BoxSelect)
         }

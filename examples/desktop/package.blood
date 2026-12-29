@@ -1,0 +1,9 @@
+/// The app of ../native in a window of its own.
+Package {
+    name: "bf.desktop"
+    caps: []
+    deps: [
+        Dep { name: "bf.demo", source: .Path { path: "../native" }, allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+    ]
+}

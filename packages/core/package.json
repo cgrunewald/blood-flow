@@ -1,1 +1,1 @@
-{ "name": "@blood-flow/core", "version": "0.0.0", "private": true, "type": "module", "exports": { ".": "./src/index.ts", "./style.css": "./style.css", "./theme.css": "./theme.css" } }
+{ "name": "@blood-flow/core", "version": "0.0.0", "private": true, "type": "module", "exports": { ".": "./src/index.ts", "./style.css": "./style.css", "./core.wasm": "./core.wasm", "./theme.css": "./theme.css" } }

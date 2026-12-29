@@ -78,8 +78,8 @@ function queue<T extends { id: string }>(read: () => T[], report: (changes: any[
 }
 
 export function createInstance(flow: Flow): FlowInstance {
-  const nodes = queue<FlowNode>(() => flow.getNodes(), (changes: NodeChange[]) => { flow.expectNodes(); flow.emit({ nodes: changes, edges: [] }); });
-  const edges = queue<FlowEdge>(() => flow.getEdges(), (changes: EdgeChange[]) => flow.emit({ nodes: [], edges: changes }));
+  const nodes = queue<FlowNode>(() => flow.getNodes(), (changes: NodeChange[]) => { flow.expectNodes(); flow.change({ nodes: changes, edges: [] }); });
+  const edges = queue<FlowEdge>(() => flow.getEdges(), (changes: EdgeChange[]) => flow.change({ nodes: [], edges: changes }));
   const patch = <T extends { id: string }>(q: { push(p: Payload<T>): void }, id: string, p: Patch<T>, replace = false) => q.push((all) => all.map((x) => {
     if (x.id !== id) return x;
     const next = typeof p === 'function' ? p(x) : p;

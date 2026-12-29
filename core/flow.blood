@@ -95,6 +95,8 @@ pub struct Flow {
     pub node_extent: Extent = EVERYWHERE
     pub elevate: bool = true
     pub elevate_edges: bool = true
+    /// Edges lie exactly where their own z-index says, whatever their nodes do.
+    pub manual_z: bool = false
     pub loose: bool = false
     pub snap: bool = false
     pub snap_x: f64 = 15.0

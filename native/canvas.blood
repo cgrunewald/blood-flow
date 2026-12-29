@@ -144,6 +144,9 @@ pub struct Canvas {
     ports: Vec<Vec<Port>>
     cards: Vec<bool>
     inks: Vec<Ink>
+    /// For each edge, how it goes around nodes since the last `arrange`, and the points of all ways.
+    ways: Vec<Way>
+    stops: Vec<bf.Pt>
     gesture: Gesture = Gesture.Idle
     link: Option<Link> = .None
     // Last pointer position and pane size.
@@ -157,7 +160,7 @@ pub struct Canvas {
 }
 
 pub fn Canvas.new(look: Look) -> Canvas {
-    Canvas { flow: bf.Flow.new(), look, keys: [], slots: std.Map.new<u64, u32>(), ports: [], cards: [], inks: [] }
+    Canvas { flow: bf.Flow.new(), look, keys: [], slots: std.Map.new<u64, u32>(), ports: [], cards: [], inks: [], ways: [], stops: [] }
 }
 
 // ── The graph ────────────────────────────────────────────────────────────────────────────────
@@ -236,6 +239,7 @@ pub fn Canvas.add_edges(mut c: Canvas, specs: [EdgeSpec]) {
             .Smooth => bf.KIND_SMOOTH
         }
         c.flow.edges.push(bf.Edge { s: a.to_u32(), t: b.to_u32(), sh: s.source_port, th: s.target_port, kind, flags: bf.SELECTABLE, color: 0, width: 0, z_index: 0.0 })
+        c.ways.push(Way {})
         c.inks.push(Ink { ink: s.ink, width: s.width, animated: s.animated, arrow: s.arrow, arrow_back: s.arrow_back })
     }
     c.flow.index_edges()
@@ -273,7 +277,8 @@ pub fn Canvas.resize_node(mut c: Canvas, key: u64, w: f64, h: f64) {
 }
 
 /// Arranges all nodes along the direction of the edges, and fits groups around what is in them. Ports
-/// stay on their sides, so give nodes ports that suit `o.dir`.
+/// stay on their sides, so give nodes ports that suit `o.dir`. Edges go around the nodes in their way,
+/// until one of their own nodes is moved alone.
 pub fn Canvas.arrange(mut c: Canvas, o: bf.LayoutOptions) {
     let n: u64 = c.keys.len()
     let parent: Vec<u32> = []
@@ -297,6 +302,7 @@ pub fn Canvas.arrange(mut c: Canvas, o: bf.LayoutOptions) {
     }
     c.flow.place_all()
     c.flow.index_edges()
+    c.set_ways(l, o.dir)
 }
 
 /// Removes the selected nodes with everything inside them, their edges, and the selected edges.
@@ -314,9 +320,13 @@ pub fn Canvas.delete_selected(mut c: Canvas) -> Vec<u64> {
         if gone[i] { removed.push(c.keys[i]) }
     }
     let edges: Vec<EdgeSpec> = []
+    let ways: Vec<Way> = []
     for k in 0..c.flow.edges.len() {
         let e: bf.Edge = c.flow.edges[k]
-        if e.flags & bf.SELECTED == 0 && !gone[e.s.to_u64()] && !gone[e.t.to_u64()] { edges.push(c.edge(k)) }
+        if e.flags & bf.SELECTED == 0 && !gone[e.s.to_u64()] && !gone[e.t.to_u64()] {
+            edges.push(c.edge(k))
+            ways.push(c.ways[k])
+        }
     }
     let nodes: Vec<(bf.Node, f64, f64)> = []
     let keys: Vec<u64> = []
@@ -335,6 +345,7 @@ pub fn Canvas.delete_selected(mut c: Canvas) -> Vec<u64> {
     c.flow.pool.clear()
     c.flow.edges.clear()
     c.inks.clear()
+    c.ways.clear()
     c.slots = std.Map.new<u64, u32>()
     c.keys = move keys
     c.cards = move cards
@@ -348,6 +359,7 @@ pub fn Canvas.delete_selected(mut c: Canvas) -> Vec<u64> {
     }
     c.flow.place_all()
     c.add_edges(edges[..])
+    c.ways = move ways
     c.gesture = Gesture.Idle
     c.link = .None
     removed

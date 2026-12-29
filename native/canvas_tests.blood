@@ -230,6 +230,80 @@ test "arranging puts a target below its source, and a group around its nodes" {
     assert near(q.a.y, r.at(41).y + r.at(41).h + PORT_SIZE / 2.0)
 }
 
+/// Whether a line gets inside a box.
+fn enters(line: Vec<bf.Pt>, b: bf.Rect) -> bool {
+    for i in 1..line.len() {
+        for k in 0..=20u64 {
+            let t: f64 = k.to_f64() / 20.0
+            let x: f64 = line[i - 1].x + (line[i].x - line[i - 1].x) * t
+            let y: f64 = line[i - 1].y + (line[i].y - line[i - 1].y) * t
+            if x > b.x + 1.0 && x < b.x + b.w - 1.0 && y > b.y + 1.0 && y < b.y + b.h - 1.0 { return true }
+        }
+    }
+    false
+}
+
+/// A chain of four with an edge from the first to the last, one back from the last to the first, and
+/// one back to the neighbour.
+fn chain(kind: EdgeKind, dir: u32) -> Rig {
+    let r: Rig = rig()
+    let ports: [Port; 2] = if dir == bf.DOWN { [input(.Top), output(.Bottom)] } else { [input(.Left), output(.Right)] }
+    for k in 0..4u64 { r.s.c.add_node(NodeSpec { key: 50 + k, x: 0.0, y: 0.0, w: 100.0, h: 40.0 }, ports[..]) }
+    r.s.c.add_edges([
+        EdgeSpec { source: 50, target: 51, kind }, EdgeSpec { source: 51, target: 52, kind }, EdgeSpec { source: 52, target: 53, kind }
+        EdgeSpec { source: 50, target: 53, kind, animated: true }, EdgeSpec { source: 53, target: 50, kind }, EdgeSpec { source: 52, target: 51, kind }
+    ])
+    r.s.c.arrange(bf.LayoutOptions { dir })
+    r
+}
+
+test "after arranging, edges go around nodes, and keep to their ports" {
+    for kind in [EdgeKind.Bezier, EdgeKind.Straight, EdgeKind.Step, EdgeKind.Smooth] {
+        for dir in [bf.DOWN, bf.RIGHT] {
+            let r: Rig = chain(kind, dir)
+            for k in 0..r.s.c.edge_count() {
+                let .Some(q) = r.s.c.flow.ends(r.s.c.flow.edges[k]) else { continue }
+                let line: Vec<bf.Pt> = r.s.c.outline(k, q, 24)
+                let end: bf.Pt = line[line.len() - 1]
+                assert near(line[0].x, q.a.x) && near(line[0].y, q.a.y) && near(end.x, q.b.x) && near(end.y, q.b.y)
+                for n in 50..54u64 { assert !enters(line, r.at(n)) }
+            }
+            r.show()
+            for rec in r.w.slab.v.decl.canvases { assert rec.dropped == 0 }
+        }
+    }
+}
+
+test "an edge leaves its way when one of its nodes moves alone, and not when both do" {
+    let r: Rig = chain(.Bezier, bf.DOWN)
+    let of: u64 = r.s.c.edge_count() - 3
+    assert r.s.c.shift_of(of) is .Some(_)
+    for key in 50..54u64 { r.s.c.move_node(key, r.at(key).x + 30.0, r.at(key).y - 10.0) }
+    if r.s.c.shift_of(of) is .Some(d) { assert near(d.x, 30.0) && near(d.y, 0.0 - 10.0) } else { assert false }
+    r.s.c.move_node(53, r.at(53).x + 5.0, r.at(53).y)
+    assert r.s.c.shift_of(of) is .None
+}
+
+test "an edge is found on its way, and not on the direct line" {
+    let r: Rig = chain(.Bezier, bf.DOWN)
+    let of: u64 = r.s.c.edge_count() - 3
+    let .Some(q) = r.s.c.flow.ends(r.s.c.flow.edges[of]) else { return }
+    let line: Vec<bf.Pt> = r.s.c.outline(of, q, 12)
+    assert r.s.c.edge_at(line[line.len() / 2], 3.0) == of.to_u32()
+    // Between the second and the third, the direct line of the long edge lies over the short one.
+    let gap: bf.Pt = bf.Pt { x: r.at(51).x + 50.0, y: (r.at(51).y + 40.0 + r.at(52).y) / 2.0 }
+    assert r.s.c.edge_at(gap, 3.0) == (of - 2).to_u32()
+}
+
+test "ways stay with their edges when others are deleted" {
+    let r: Rig = chain(.Bezier, bf.DOWN)
+    let of: u64 = r.s.c.edge_count() - 3
+    r.s.c.flow.edges[of - 3].flags = r.s.c.flow.edges[of - 3].flags | bf.SELECTED
+    let _ = r.s.c.delete_selected()
+    assert r.s.c.shift_of(of - 1) is .Some(_)
+    assert r.s.c.shift_of(of - 2) is .None
+}
+
 test "arrowheads add their strokes at the ends that have one" {
     let bare: u64 = strokes_with(.None, .None)
     assert strokes_with(.Open, .None) == bare + 2

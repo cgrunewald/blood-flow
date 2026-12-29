@@ -104,6 +104,33 @@ if (gpu) {
     const errors = await page.evaluate(() => it.flow.onGpu.size);
     assert.equal(errors, 0);
   }]);
+  jobs.push(['GPU: an edge is found under the direct line of one that goes around', async (page) => {
+    await open(page, graph(20, 3, {}), { gpu: 1 });
+    // Points where the core finds an edge that isn't there, and others that only a click between two pixels gets wrong.
+    const { under, border } = await page.evaluate(() => {
+      const f = it.flow, r = f.pane.getBoundingClientRect(), under = [], border = [], none = 0xffffffff;
+      for (let y = 20; y < 780; y += 5) for (let x = 20; x < 1260; x++) {
+        if (document.elementFromPoint(x, y) !== f.pane) continue;
+        const at = (x) => f.edgeIndexAt(x - r.x, y - r.y);
+        const here = at(x);
+        if (here !== undefined && at(x + 0.6) !== here && border.length < 3) border.push({ x: x + 0.6, y, id: f.live[here].id });
+        const first = f.e.bf_edge_at(f.h, x - r.x, y - r.y, 6, none) >>> 0;
+        if (first === none || !f.onGpu.has(first) || at(x) === first) continue;
+        let next = first;
+        while (next !== none && f.onGpu.has(next)) next = f.e.bf_edge_at(f.h, x - r.x, y - r.y, 6, next) >>> 0;
+        if (next !== none && at(x) === next | at(x) === undefined && !under.some((u) => u.id === f.live[next].id)) under.push({ x, y, id: f.live[next].id });
+      }
+      return { under: under.slice(0, 3), border };
+    });
+    assert.ok(under.length && border.length, `points to try: ${under.length}, ${border.length}`);
+    for (const { x, y, id } of [...under, ...border]) {
+      await page.evaluate(() => setEdges((es) => es.map((e) => ({ ...e, selected: false }))));
+      await page.waitForTimeout(80);
+      await page.mouse.click(x, y);
+      await page.waitForTimeout(80);
+      assert.deepEqual(await page.evaluate(() => it.getEdges().filter((e) => e.selected).map((e) => e.id)), [id], `at ${x}, ${y}`);
+    }
+  }]);
   jobs.push(['GPU: clicking an edge on its way selects it', async (page) => {
     await open(page, wide(), { gpu: 1 });
     const way = await page.evaluate(() => it.flowToScreenPosition(it.flow.getBends().ac[0]));

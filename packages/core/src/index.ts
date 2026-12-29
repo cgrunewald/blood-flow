@@ -6,7 +6,8 @@ import { Input, type ResizeOptions } from './input';
 import { type Piece, pieceDistance, type Place, type Route, routePieces } from './route';
 import { arrange, type Bends, type LayoutOptions } from './layout';
 import type { Ends } from './paths';
-import { MARKER_COLOR, SIDES, SvgEdges, svg } from './svg';
+import { dress, MARKER_COLOR, SIDES, SvgEdges, svg } from './svg';
+import { type ChangeMiddleware, type Interaction, type Labels, LABELS } from './types';
 import type { ConnectionState, DrawnEdge, EdgeChange, EdgeMarker, FitViewOptions, FlowEdge, FlowNode, FlowOptions, InternalNode, NodeChange, NodeConnection, NodeHandle, Selection, Viewport, XY } from './types';
 import { type Exports, loadCore, Scratch } from './wasm';
 
@@ -21,6 +22,7 @@ export { isMac, isTyping, type KeyCode, Keys } from './keys';
 export type { Bends, LayoutDirection, LayoutOptions } from './layout';
 export type { ResizeOptions, ResizeParams } from './input';
 export { type Place, type Route, routePath as getRoutedPath } from './route';
+export { firstView, placeNodes, stillEdges } from './still';
 export { anchorAt, edgeClass, edgeLabel } from './svg';
 
 /** Nodes this many pixels outside the pane stay mounted, so short pans change no DOM. */
@@ -49,8 +51,11 @@ export interface Mounted { node: FlowNode; x: number; y: number; z: number; widt
 const wasmUrl = new URL('../core.wasm', import.meta.url);
 /** Starts loading the core early, so that the first flow appears sooner. */
 export const preload = () => void loadCore(wasmUrl);
-/** Resolves when the core has loaded and functions such as `getBezierPath` can be called. */
-export const ready = async () => void (await loadCore(wasmUrl));
+/**
+ * Resolves when the core has loaded and functions such as `getBezierPath` can be called. On a server, wait for it before
+ * rendering. Name the file if a bundler has moved this code away from it: `import.meta.resolve('@blood-flow/core/core.wasm')`.
+ */
+export const ready = async (file: string | URL = wasmUrl) => void (await loadCore(file));
 
 /** Arranges nodes without a flow. Sizes come from `measured` or `width` and `height`, or else are taken to be 150 by 40. */
 export async function layout<N extends FlowNode>(nodes: N[], edges: FlowEdge[], options: LayoutOptions & { nodeOrigin?: [number, number] } = {}): Promise<{ nodes: N[]; bends: Bends }> {
@@ -88,6 +93,12 @@ export class Flow {
   /** @internal */ readonly small: Scratch;
   private scratch: Scratch;
   private canvas = document.createElement('canvas');
+  /**
+   * Clear, and over the canvas. The browser then paints all nodes together: one layer has to hold the sheet and them.
+   * Without it, it compares every node with every other on each frame, to find out which of them touch the canvas.
+   */
+  private sheet = document.createElement('div');
+  private spoken = document.createElement('div');
   /** `undefined` until WebGPU has either started or failed. */
   private gpu?: EdgeRenderer | null;
   private svgEdges = new SvgEdges(this.edgeRules());
@@ -204,16 +215,23 @@ export class Flow {
     });
     // Nothing shows until it has been arranged.
     if (options.autoLayout) this.surface.style.opacity = '0';
-    this.surface.append(this.pane, this.canvas, this.viewportEl);
+    this.sheet.className = 'react-flow__sheet';
+    this.surface.append(this.pane, this.canvas, this.sheet, this.viewportEl);
     container.prepend(this.surface);
+    this.spoken.id = `react-flow__aria-live-${this.id}`;
+    this.spoken.className = 'react-flow__aria-live';
+    this.spoken.setAttribute('aria-live', 'assertive');
+    this.spoken.setAttribute('aria-atomic', 'true');
+    this.surface.append(this.spoken);
 
-    this.width = container.clientWidth;
-    this.height = container.clientHeight;
+    this.width = container.clientWidth || options.width || 0;
+    this.height = container.clientHeight || options.height || 0;
     this.nodeObserver = new ResizeObserver((entries) => this.measure(entries.map((x) => x.target as HTMLElement)));
     this.paneObserver = new ResizeObserver(() => {
-      this.width = container.clientWidth;
-      this.height = container.clientHeight;
+      this.width = container.clientWidth || this.options.width || 0;
+      this.height = container.clientHeight || this.options.height || 0;
       this.invalidate();
+      for (const fn of this.viewListeners) fn();
     });
     this.paneObserver.observe(container);
     this.setOptions(options);
@@ -240,12 +258,13 @@ export class Flow {
     const before = this.options;
     const o = (this.options = Object.keys(this.overrides).length ? { ...given, ...this.overrides } : given);
     const { viewport } = o;
+    const manual = o.zIndexMode === 'manual';
     const far = [[-Infinity, -Infinity], [Infinity, Infinity]];
     const [n, v] = [o.nodeExtent ?? far, o.translateExtent ?? far];
-    const settings = [o.snapToGrid ? 1 : 0, ...(o.snapGrid ?? [15, 15]), o.elevateNodesOnSelect === false ? 0 : 1, o.connectionMode === 'loose' ? 1 : 0,
-      o.minZoom ?? 0.5, o.maxZoom ?? 2, ...n[0], ...n[1], ...v[0], ...v[1], o.elevateEdgesOnSelect === false ? 0 : 1];
-    const key = [...settings, o.edgeColor, o.selectedEdgeColor, o.edgeWidth, o.defaultMarkerColor, o.panOnDrag].join();
-    const nodeKey = [o.nodesDraggable, o.elementsSelectable, o.nodesConnectable, o.nodesFocusable, o.nodeOrigin].join();
+    const settings = [o.snapToGrid ? 1 : 0, ...(o.snapGrid ?? [15, 15]), manual || o.elevateNodesOnSelect === false ? 0 : 1, o.connectionMode === 'loose' ? 1 : 0,
+      o.minZoom ?? 0.5, o.maxZoom ?? 2, ...n[0], ...n[1], ...v[0], ...v[1], manual || o.elevateEdgesOnSelect === false ? 0 : 1, manual ? 1 : 0];
+    const key = [...settings, o.edgeColor, o.selectedEdgeColor, o.edgeWidth, o.defaultMarkerColor, o.panOnDrag, o.forceColorMode, o.disableKeyboardA11y, JSON.stringify(o.connectionLineContainerStyle)].join();
+    const nodeKey = [o.nodesDraggable, o.elementsSelectable, o.nodesConnectable, o.nodesFocusable, o.nodeOrigin, o.zIndexMode === 'auto'].join();
     const edgeKey = [o.edgesFocusable, o.edgesReconnectable, o.elementsSelectable, o.reconnectRadius, !!o.onReconnect, o.disableKeyboardA11y, o.ownEdgeTypes?.join('|'), JSON.stringify(o.defaultEdgeOptions)].join();
     const layoutKey = JSON.stringify(o.autoLayout);
     if (key !== this.optionKey) {
@@ -253,13 +272,19 @@ export class Flow {
       this.small.f64(settings.length).set(settings);
       this.e.bf_configure(this.h, this.small.ptr, settings.length);
       this.showPannable();
+      this.overlay.removeAttribute('style');
+      dress(this.overlay, o.connectionLineContainerStyle);
       const css = getComputedStyle(this.container);
       this.colors.edge = rgba(o.edgeColor ?? (css.getPropertyValue('--xy-edge-stroke') || '#b1b1b7'));
       const marker = o.defaultMarkerColor ?? MARKER_COLOR;
       this.colors.marker = rgba(marker);
       this.svgEdges.markerColor = marker;
+      this.spoken.hidden = !!o.disableKeyboardA11y;
       this.colors.selected = rgba(o.selectedEdgeColor ?? (css.getPropertyValue('--xy-edge-stroke-selected') || '#555'));
-      this.syncMoved();
+      if (this.syncMoved()) {
+        this.updateMounted();
+        this.nodesChanged();
+      }
       this.staleEdges = 'all';
       this.svgStale = true;
       this.invalidate();
@@ -280,7 +305,7 @@ export class Flow {
       this.invalidate();
     }
     if (o.onSelectionChange !== before.onSelectionChange) this.selectionMayHaveChanged();
-    if (['nodesDraggable', 'nodesConnectable', 'elementsSelectable', 'minZoom', 'maxZoom'].some((k) => o[k as keyof FlowOptions] !== before[k as keyof FlowOptions])) for (const fn of this.optionListeners) fn();
+    if (o !== before && (Object.keys({ ...before, ...o }) as (keyof FlowOptions)[]).some((k) => o[k] !== before[k])) for (const fn of this.optionListeners) fn();
     if (viewport && viewport !== this.given) {
       this.stopAnimation();
       this.e.bf_set_view(this.h, viewport.x, viewport.y, viewport.zoom, this.width, this.height);
@@ -295,7 +320,29 @@ export class Flow {
     Object.assign(this.overrides, o);
     this.setOptions(this.givenOptions);
   }
+  /** Calls `fn` whenever any option changes. */
   subscribeOptions = (fn: () => void) => subscribe(this.optionListeners, fn);
+  get labels(): Labels { return this.options.ariaLabelConfig ? { ...LABELS, ...this.options.ariaLabelConfig } : LABELS; }
+  /** What screen readers were last told. */
+  get announced() { return this.spoken.textContent ?? ''; }
+  announce(text: string) { this.spoken.textContent = text; for (const fn of this.optionListeners) fn(); }
+
+  getInteraction = (): Interaction => this.input.interaction;
+  subscribeInteraction = (fn: () => void) => subscribe(this.input.interactionListeners, fn);
+  /** Shows or hides the frame around the selected nodes that a box selection leaves. */
+  showSelection(on: boolean) { this.input.showSelection(on); }
+  cancelConnection() { this.input.cancelConnection(); }
+  /** Forgets the first of two handles that are connected by clicking. */
+  cancelClickConnection() { this.input.clearClickStart(); }
+
+  /** Change the changes that come from dragging, from arrow keys and from code, before they are reported. */
+  readonly nodeMiddleware = new Map<unknown, ChangeMiddleware<NodeChange>>();
+  readonly edgeMiddleware = new Map<unknown, ChangeMiddleware<EdgeChange>>();
+  /** @internal */ change({ nodes, edges }: { nodes: NodeChange[]; edges: EdgeChange[] }) {
+    for (const fn of this.nodeMiddleware.values()) nodes = fn(nodes);
+    if (edges.length) for (const fn of this.edgeMiddleware.values()) edges = fn(edges);
+    this.emit({ nodes, edges });
+  }
 
   /** @internal */ showPannable() {
     const o = this.options.panOnDrag;
@@ -320,7 +367,10 @@ export class Flow {
 
   /** Calls `fn` whenever nodes, their places or their sizes change. */
   subscribeNodes = (fn: () => void) => subscribe(this.nodeListeners, fn);
+  /** Goes up whenever nodes, their places or their sizes change. */
+  nodesVersion = 0;
   private nodesChanged() {
+    this.nodesVersion++;
     for (const fn of this.nodeListeners) fn();
     this.selectionMayHaveChanged();
   }
@@ -379,7 +429,7 @@ export class Flow {
     row[o + 3] = n.measured?.height ?? n.height ?? size?.height ?? n.initialHeight ?? 0;
     row[o + 4] = origin?.[0] ?? 0;
     row[o + 5] = origin?.[1] ?? 0;
-    row[o + 6] = n.zIndex ?? 0;
+    row[o + 6] = (n.zIndex ?? 0) + (this.steps.get(n.id) ?? 0);
     row[o + 7] = parent ?? NONE;
     row[o + 8] = (n.selected ? SELECTED : 0) | (this.isDraggable(n) ? DRAGGABLE : 0) | (this.isSelectable(n) ? SELECTABLE : 0)
       | (n.hidden ? HIDDEN : 0) | (n.expandParent ? EXPAND_PARENT : 0);
@@ -388,6 +438,15 @@ export class Flow {
     row[o + 11] = box ? box[0][1] : -Infinity;
     row[o + 12] = box ? box[1][0] : Infinity;
     row[o + 13] = box ? box[1][1] : Infinity;
+  }
+
+  /** How far each outermost group is raised with `zIndexMode: 'auto'`. */
+  private steps = new Map<string, number>();
+  private stepsChanged(next: FlowNode[]) {
+    const was = this.steps;
+    if (this.options.zIndexMode !== 'auto' && !was.size) return false;
+    this.steps = this.options.zIndexMode === 'auto' ? groupSteps(next) : new Map();
+    return was.size !== this.steps.size || [...was].some(([id, z]) => this.steps.get(id) !== z);
   }
 
   /** Applies a new node list. Objects with an unchanged reference are skipped. */
@@ -399,7 +458,7 @@ export class Flow {
     this.nodes = next;
     this.awaiting = 0;
     this.anySelected = next.some((n) => n.selected);
-    if (!same) return this.replaceNodes(next);
+    if (!same || this.stepsChanged(next)) return this.replaceNodes(next);
 
     const changed: number[] = [];
     for (let i = 0; i < next.length; i++) if (prev[i] !== next[i]) changed.push(i);
@@ -431,6 +490,7 @@ export class Flow {
   }
 
   private replaceNodes(next: FlowNode[]) {
+    this.stepsChanged(next);
     const before = this.slots;
     this.slots = new Map(next.map((n, i) => [n.id, i]));
     const rows = this.scratch.f64(next.length * NODE_ROW);
@@ -482,12 +542,12 @@ export class Flow {
   }
 
   /** Copies positions that changed in the core to the GPU and queues the DOM for the next frame. */
-  private syncMoved(upload = true) {
+  private syncMoved(upload = true): boolean {
     const n = this.nodes.length;
-    if (!n) return;
+    if (!n) return false;
     const len = this.scratch.f64(n * 4).length;
     const count = this.e.bf_take_dirty(this.h, this.scratch.ptr, len) >>> 0;
-    if (!count) return;
+    if (!count) return false;
     const rows = this.scratch.f64(len);
     const oneByOne = upload && (count * 4 < n || count < 16);
     for (let k = 0; k < count; k++) {
@@ -503,6 +563,7 @@ export class Flow {
     }
     if (upload && !oneByOne) this.uploadNodes();
     this.svgStale = true;
+    return true;
   }
 
   getNodes() { return this.nodes; }
@@ -837,11 +898,12 @@ export class Flow {
   /** @internal */ edgeIndexAt(px: number, py: number, reach = 10) {
     if (!this.live.length) return undefined;
     // React Flow's invisible hit area is 20 flow units wide.
-    const i = this.e.bf_edge_at(this.h, px, py, reach) >>> 0;
-    if (!this.onGpu.size) return i === NONE ? undefined : i;
+    let i = this.e.bf_edge_at(this.h, px, py, reach, NONE) >>> 0;
     // The core only knows the direct line of an edge that takes another way.
+    while (i !== NONE && this.onGpu.has(i)) i = this.e.bf_edge_at(this.h, px, py, reach, i) >>> 0;
+    if (!this.onGpu.size) return i === NONE ? undefined : i;
     const p = { x: (px - this.view.x) / this.view.zoom, y: (py - this.view.y) / this.view.zoom };
-    let found = i === NONE || this.onGpu.has(i) ? -1 : i;
+    let found = i === NONE ? -1 : i;
     for (const [k, { pieces, straight, box, dx, dy }] of this.onGpu) {
       if (k <= found) continue;
       const s = this.getRect(this.live[k].source)!;
@@ -979,6 +1041,7 @@ export class Flow {
 
   /** @internal */
   emit(changes: { nodes: NodeChange[]; edges: EdgeChange[] }) {
+    if (this.options.debug) for (const kind of ['nodes', 'edges'] as const) if (changes[kind].length) console.log(`blood-flow: changes of ${kind}`, changes[kind]);
     if (changes.nodes.length) this.options.onNodesChange?.(new NodeChangeset(changes.nodes) as Changeset<FlowNode, NodeChange>);
     if (changes.edges.length) this.options.onEdgesChange?.(new EdgeChangeset(changes.edges) as Changeset<FlowEdge, EdgeChange>);
   }
@@ -1287,7 +1350,7 @@ export class Flow {
     this.wake();
     if (!this.gpu) return;
     // A canvas under the nodes costs time even when it is empty.
-    if (this.gpuShown !== this.gpuEdges) this.canvas.style.display = (this.gpuShown = this.gpuEdges) ? '' : 'none';
+    if (this.gpuShown !== this.gpuEdges) this.canvas.style.display = this.sheet.style.display = (this.gpuShown = this.gpuEdges) ? '' : 'none';
     if (!this.gpuEdges) return;
     this.gpu.heads = this.gpuHeads;
     this.gpu.draw(x, y, zoom, this.width, this.height, this.colors.edge, this.colors.selected, this.colors.marker, this.options.edgeWidth ?? 1);
@@ -1342,6 +1405,29 @@ export class Flow {
     this.e.bf_free(this.h);
     this.surface.remove();
   }
+}
+
+/** React Flow's order: each outermost group with nodes in it lies ten above the one before. */
+function groupSteps(nodes: FlowNode[]): Map<string, number> {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const steps = new Map<string, number>();
+  const waiting = new Map<string, FlowNode[]>();
+  const done = new Set<string>();
+  let last = 0;
+  const visit = (n: FlowNode) => {
+    const parent = n.parentId ? byId.get(n.parentId) : undefined;
+    if (n.parentId && !done.has(n.parentId)) return void waiting.set(n.parentId, [...(waiting.get(n.parentId) ?? []), n]);
+    if (parent) {
+      if (!parent.parentId && !steps.has(parent.id)) steps.set(parent.id, (last + 1) * 10);
+      last = (steps.get(parent.id) ?? last * 10) / 10;
+    }
+    done.add(n.id);
+    const children = waiting.get(n.id);
+    waiting.delete(n.id);
+    children?.forEach(visit);
+  };
+  nodes.forEach(visit);
+  return steps;
 }
 
 export interface MoveListener { onStart?: (v: Viewport) => void; onChange?: (v: Viewport) => void; onEnd?: (v: Viewport) => void }

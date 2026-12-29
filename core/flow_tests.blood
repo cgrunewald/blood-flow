@@ -110,8 +110,8 @@ test "arrow keys move the selection by five and leave state alone" {
 test "edges are found near their curve, not merely inside its box" {
     let f: Flow = graph([node(0.0, 0.0, NONE, 0), node(400.0, 400.0, NONE, 0)])
     f.set_edges([0, 1, 0, 0, KIND_BEZIER, SELECTABLE, 0, 0, 1048576])
-    assert f.edge_at(Pt { x: 250.0, y: 220.0 }, 10.0) == 0
-    assert f.edge_at(Pt { x: 420.0, y: 60.0 }, 10.0) == NONE
+    assert f.edge_at(Pt { x: 250.0, y: 220.0 }, 10.0, NONE) == 0
+    assert f.edge_at(Pt { x: 420.0, y: 60.0 }, 10.0, NONE) == NONE
 }
 
 test "the closest handle prefers the opposite type on a tie" {

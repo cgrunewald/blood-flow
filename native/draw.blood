@@ -158,31 +158,63 @@ fn Canvas.paint_far<Msg>(c: Canvas, mut v: ui.View<Msg>, size: ui.Size) {
 fn Canvas.stroke_edges<Msg>(c: Canvas, mut v: ui.View<Msg>, name: str, size: ui.Size, raised: bool) {
     if c.flow.edges.len() == 0 { return }
     let list: Vec<u32> = Vec.filled<u32>(c.flow.edges.len(), 0)
-    let n: u64 = c.flow.visible_edges(size.w.to_f64(), size.h.to_f64(), 0.0, false, mut list)
+    list.truncate(c.flow.visible_edges(size.w.to_f64(), size.h.to_f64(), 0.0, false, mut list))
+    let seen: u64 = 0
+    let more: Vec<u32> = []
+    for k in 0..c.flow.edges.len() {
+        if seen < list.len() && list[seen].to_u64() == k {
+            seen += 1
+            more.push(k.to_u32())
+        } else if c.passes(k, size) { more.push(k.to_u32()) }
+    }
     let ctx: ui.canvas.Ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, size.w, size.h), 0)
     ctx.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
     let sheet: u64 = 0
-    for k in 0..n {
-        let e: bf.Edge = c.flow.edges[list[k].to_u64()]
+    for at in more {
+        let i: u64 = at.to_u64()
+        let e: bf.Edge = c.flow.edges[i]
         if (c.flow.edge_z(e) > 0.0) != raised { continue }
         let .Some(q) = c.flow.ends(e) else { continue }
-        // 28 moving dashes, 16 for the line under them, and 5 for each of two arrowheads.
-        if ctx.len() + 56 > ui.canvas.CTX_STROKES {
-            flush(mut v, name, sheet, size, ctx)
-            ctx.begin()
-            ctx.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
-            sheet += 1
-        }
-        let k: Ink = c.inks[list[k].to_u64()]
+        let k: Ink = c.inks[i]
         let st: ui.canvas.StrokeStyle = c.stroke_style(e, k)
         // The dashes shrink away together once a cycle, so a faint line stays underneath.
-        c.stroke(mut ctx, q, e.kind, if k.animated { ui.canvas.StrokeStyle { ink: fade(st.ink, 0.35), ..st } } else { st })
-        if k.animated { c.stroke_moving(mut ctx, q, e.kind, st) }
+        let under: ui.canvas.StrokeStyle = if k.animated { ui.canvas.StrokeStyle { ink: fade(st.ink, 0.35), ..st } } else { st }
         let straight: bool = e.kind == bf.KIND_STRAIGHT
-        c.stroke_arrow(mut ctx, k.arrow, q.b, if straight { q.a } else { ahead(q.b, q.sb) }, st)
-        c.stroke_arrow(mut ctx, k.arrow_back, q.a, if straight { q.b } else { ahead(q.a, q.sa) }, st)
+        let tail: bf.Pt = q.b
+        let head: bf.Pt = q.a
+        if straight || e.kind == bf.KIND_BEZIER {
+            let parts: Vec<bf.Ends> = c.pieces(i, q)
+            for part in parts {
+                make_room(mut v, name, mut sheet, size, mut ctx, 16)
+                c.stroke(mut ctx, part, e.kind, under)
+            }
+            if parts.len() > 0 {
+                head = parts[0].b
+                tail = parts[parts.len() - 1].a
+            }
+        } else {
+            let line: Vec<bf.Pt> = c.steps(i, q)
+            for p in 1..line.len() {
+                make_room(mut v, name, mut sheet, size, mut ctx, 16)
+                c.stroke_step(mut ctx, line, p, e.kind == bf.KIND_SMOOTH, under)
+            }
+        }
+        // 28 moving dashes, and 5 strokes for each of two arrowheads.
+        make_room(mut v, name, mut sheet, size, mut ctx, 40)
+        if k.animated { c.stroke_moving(mut ctx, c.outline(i, q, 32), st) }
+        c.stroke_arrow(mut ctx, k.arrow, q.b, if straight { tail } else { ahead(q.b, q.sb) }, st)
+        c.stroke_arrow(mut ctx, k.arrow_back, q.a, if straight { head } else { ahead(q.a, q.sa) }, st)
     }
     if ctx.len() > 0 { flush(mut v, name, sheet, size, ctx) }
+}
+
+/// Goes on with a new canvas if this one can't take `count` more strokes.
+fn make_room<Msg>(mut v: ui.View<Msg>, name: str, mut sheet: u64, size: ui.Size, mut ctx: ui.canvas.Ctx, count: u64) {
+    if ctx.len() + count <= ui.canvas.CTX_STROKES { return }
+    flush(mut v, name, sheet, size, ctx)
+    ctx.begin()
+    ctx.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+    sheet += 1
 }
 
 fn flush<Msg>(mut v: ui.View<Msg>, name: str, sheet: u64, size: ui.Size, ctx: ui.canvas.Ctx) {
@@ -199,59 +231,40 @@ fn Canvas.stroke_style(c: Canvas, e: bf.Edge, k: Ink) -> ui.canvas.StrokeStyle {
     ui.canvas.StrokeStyle { width: std.f32.max(k.width * z, 0.5), ink }
 }
 
-/// Strokes one edge. `q` is in flow coordinates.
+/// Strokes one line or curve. `q` is in flow coordinates.
 fn Canvas.stroke(c: Canvas, mut ctx: ui.canvas.Ctx, q: bf.Ends, kind: u32, st: ui.canvas.StrokeStyle) {
     let v: bf.View = c.flow.view
     if kind == bf.KIND_STRAIGHT {
         ctx.line(pt(screen(v, q.a)), pt(screen(v, q.b)), st)
         return
     }
-    if kind == bf.KIND_BEZIER {
-        let m: (bf.Pt, bf.Pt, bf.Label) = bf.bezier(q.a, q.sa, q.b, q.sb, 0.25)
-        ctx.cubic_bezier(pt(screen(v, q.a)), pt(screen(v, m.0)), pt(screen(v, m.1)), pt(screen(v, q.b)), st)
-        return
-    }
-    let line: (Vec<bf.Pt>, bf.Label) = bf.step_points(q.a, q.sa, q.b, q.sb, bf.StepOptions { center_x: .None, center_y: .None, offset: 20.0, step: 0.5 })
-    let count: u64 = line.0.len()
-    let from: bf.Pt = line.0[0]
-    for i in 1..count {
-        let p: bf.Pt = line.0[i]
-        if i + 1 < count && kind == bf.KIND_SMOOTH {
-            if bf.bend(line.0[i - 1], p, line.0[i + 1], 5.0) is .Some(b) {
-                ctx.line(pt(screen(v, from)), pt(screen(v, b.0)), st)
-                ctx.quad_bezier(pt(screen(v, b.0)), pt(screen(v, p)), pt(screen(v, b.1)), st)
-                from = b.1
-                continue
-            }
+    let m: (bf.Pt, bf.Pt, bf.Label) = bf.bezier(q.a, q.sa, q.b, q.sb, 0.25)
+    ctx.cubic_bezier(pt(screen(v, q.a)), pt(screen(v, m.0)), pt(screen(v, m.1)), pt(screen(v, q.b)), st)
+}
+
+/// Strokes line `i` of a stepped edge, from the corner before to `line[i]`, and the bend at its end.
+fn Canvas.stroke_step(c: Canvas, mut ctx: ui.canvas.Ctx, line: Vec<bf.Pt>, i: u64, round: bool, st: ui.canvas.StrokeStyle) {
+    let v: bf.View = c.flow.view
+    let from: bf.Pt = line[i - 1]
+    if round && i > 1 { if bf.bend(line[i - 2], line[i - 1], line[i], 5.0) is .Some(b) { from = b.1 } }
+    let p: bf.Pt = line[i]
+    if round && i + 1 < line.len() {
+        if bf.bend(line[i - 1], p, line[i + 1], 5.0) is .Some(b) {
+            ctx.line(pt(screen(v, from)), pt(screen(v, b.0)), st)
+            ctx.quad_bezier(pt(screen(v, b.0)), pt(screen(v, p)), pt(screen(v, b.1)), st)
+            return
         }
-        ctx.line(pt(screen(v, from)), pt(screen(v, p)), st)
-        from = p
     }
+    ctx.line(pt(screen(v, from)), pt(screen(v, p)), st)
 }
 
 /// Strokes an edge as dashes moving from source to target. `ui` can slide a window along a stroke
 /// but not shift a dash pattern, so the edge is cut into equal pieces with one moving dash each.
-fn Canvas.stroke_moving(c: Canvas, mut ctx: ui.canvas.Ctx, q: bf.Ends, kind: u32, st: ui.canvas.StrokeStyle) {
+/// `flow` is the edge as straight lines.
+fn Canvas.stroke_moving(c: Canvas, mut ctx: ui.canvas.Ctx, flow: Vec<bf.Pt>, st: ui.canvas.StrokeStyle) {
     let v: bf.View = c.flow.view
     let line: Vec<bf.Pt> = []
-    if kind == bf.KIND_BEZIER {
-        let m: (bf.Pt, bf.Pt, bf.Label) = bf.bezier(q.a, q.sa, q.b, q.sb, 0.25)
-        for i in 0..=32u64 {
-            let t: f64 = i.to_f64() / 32.0
-            let u: f64 = 1.0 - t
-            let k0: f64 = u * u * u
-            let k1: f64 = 3.0 * u * u * t
-            let k2: f64 = 3.0 * u * t * t
-            let k3: f64 = t * t * t
-            line.push(screen(v, bf.Pt { x: k0 * q.a.x + k1 * m.0.x + k2 * m.1.x + k3 * q.b.x, y: k0 * q.a.y + k1 * m.0.y + k2 * m.1.y + k3 * q.b.y }))
-        }
-    } else if kind == bf.KIND_STRAIGHT {
-        line.push(screen(v, q.a))
-        line.push(screen(v, q.b))
-    } else {
-        let s: (Vec<bf.Pt>, bf.Label) = bf.step_points(q.a, q.sa, q.b, q.sb, bf.StepOptions { center_x: .None, center_y: .None, offset: 20.0, step: 0.5 })
-        for p in s.0 { line.push(screen(v, p)) }
-    }
+    for p in flow { line.push(screen(v, p)) }
     let total: f64 = 0.0
     for i in 1..line.len() { total += length(line[i - 1], line[i]) }
     let pieces: f64 = bf.clamp(std.f64.floor(total / (12.0 * v.zoom)), 1.0, 28.0)

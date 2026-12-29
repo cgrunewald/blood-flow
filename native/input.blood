@@ -111,7 +111,7 @@ fn Canvas.press(mut c: Canvas, x: f64, y: f64, multi: bool, box: bool) -> Outcom
         return if c.apply() { Outcome.SelectionChanged } else { Outcome.Nothing }
     }
     c.flow.view.hold(x, y)
-    c.gesture = Gesture.Pan { x, y, moved: false, edge: c.flow.edge_at(p, 10.0) }
+    c.gesture = Gesture.Pan { x, y, moved: false, edge: c.edge_at(p, 10.0) }
     .Nothing
 }
 

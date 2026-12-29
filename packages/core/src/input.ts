@@ -4,7 +4,7 @@ import { NONE } from './index';
 import { type KeyCode, isMac, isTyping, Keys } from './keys';
 import type { Side } from './paths';
 import { anchorAt, dress, edgePath, SIDES, svg } from './svg';
-import type { Connection, ConnectionState, FlowEdge, FlowNode, HandleRef, HandleType, NodeChange, XY } from './types';
+import type { Connection, ConnectionState, Interaction, FlowEdge, FlowNode, HandleRef, HandleType, NodeChange, XY } from './types';
 
 export interface ResizeParams extends XY { width: number; height: number }
 type ResizeEvent<T, R = void> = (event: PointerEvent, params: T) => R;
@@ -80,6 +80,11 @@ export class Input {
       this.tabbed = ev.shiftKey;
       setTimeout(() => { this.tabbed = undefined; }, 0);
     }, { signal, capture: true });
+    const keysChanged = () => {
+      flow.showPannable();
+      const code = flow.options.multiSelectionKeyCode;
+      this.set({ multiSelectionActive: this.keys.held(code === undefined ? (isMac() ? 'Meta' : 'Control') : code) });
+    };
     window.addEventListener('keydown', (ev) => {
       if (isTyping(ev.composedPath()[0] ?? null)) return;
       this.keys.press(ev);
@@ -87,10 +92,25 @@ export class Input {
       if (!ev.repeat && this.keys.match(code === undefined ? 'Backspace' : code)) this.deleteSelected();
       // Space would scroll the page.
       if (this.panKey() && ev.key === ' ' && flow.container.matches(':hover,:focus-within') && !(ev.target as Element).closest?.('button,a')) ev.preventDefault();
-      flow.showPannable();
+      keysChanged();
     }, { signal });
-    window.addEventListener('keyup', (ev) => { this.keys.release(ev); flow.showPannable(); }, { signal });
-    window.addEventListener('blur', () => { this.keys.clear(); flow.showPannable(); }, { signal });
+    window.addEventListener('keyup', (ev) => { this.keys.release(ev); keysChanged(); }, { signal });
+    window.addEventListener('blur', () => { this.keys.clear(); keysChanged(); }, { signal });
+  }
+
+  interaction: Interaction = { paneDragging: false, userSelectionActive: false, nodesSelectionActive: false, multiSelectionActive: false, userSelectionRect: null, connectionClickStartHandle: null };
+  readonly interactionListeners = new Set<() => void>();
+  private set(p: Partial<Interaction>) {
+    if ((Object.keys(p) as (keyof Interaction)[]).every((k) => this.interaction[k] === p[k])) return;
+    this.interaction = { ...this.interaction, ...p };
+    for (const fn of this.interactionListeners) fn();
+  }
+  /** Ends a connection being dragged as if the pointer had been lost. */
+  cancelConnection() {
+    if (!this.connection) return;
+    const g = this.gesture;
+    this.gesture = undefined;
+    g?.cancel(new PointerEvent('pointercancel'));
   }
 
   private point(ev: { clientX: number; clientY: number }, b = this.flow.container.getBoundingClientRect()): XY {
@@ -203,19 +223,29 @@ export class Input {
     const from = this.point(ev, bounds);
     let started = false;
     f.e.bf_pan_begin(f.h, from.x, from.y);
-    f.pane.classList.add('dragging');
+    const least = f.options.paneDragThreshold ?? f.options.paneClickDistance ?? 1;
+    const begin = (e: PointerEvent) => {
+      started = true;
+      f.pane.classList.add('dragging');
+      this.set({ paneDragging: true });
+      f.reportMove('Start', e);
+    };
     const end = (e: PointerEvent) => {
-      f.pane.classList.remove('dragging');
       if (!started) return;
+      f.pane.classList.remove('dragging');
+      this.set({ paneDragging: false });
       f.reportMove('End', e);
       const p = this.point(e, bounds);
-      if (Math.hypot(p.x - from.x, p.y - from.y) > (f.options.paneClickDistance ?? 1)) this.preventClick();
+      if (least > 0 || Math.hypot(p.x - from.x, p.y - from.y) > 0) this.preventClick();
     };
+    if (least === 0) begin(ev);
     return {
       move: (e) => {
         const p = this.point(e, bounds);
-        if (!started) f.reportMove('Start', e);
-        started = true;
+        if (!started) {
+          if (Math.hypot(p.x - from.x, p.y - from.y) <= least) return;
+          begin(e);
+        }
         f.e.bf_pan_to(f.h, p.x, p.y, f.width, f.height);
         if (f.viewChanged()) f.reportMove('', e);
       },
@@ -288,7 +318,7 @@ export class Input {
       moved = true;
       const changes = f.readChanges(f.e.bf_drag_changes(f.h), count, dragging);
       latest = changes.nodes.slice(0, count);
-      f.emit(changes);
+      f.change(changes);
       if (dragging) report('', last, true);
     };
     const report = (when: '' | 'Start' | 'Stop', e: PointerEvent, dragging: boolean) => {
@@ -351,11 +381,13 @@ export class Input {
       this.userBox.style.transform = `translate(${x}px,${y}px)`;
       this.userBox.style.width = `${width}px`;
       this.userBox.style.height = `${height}px`;
+      this.set({ userSelectionActive: true, userSelectionRect: { x, y, width, height, startX: start.x, startY: start.y } });
       f.emit(f.readChanges(f.e.bf_select_box(f.h, x, y, width, height, f.options.selectionMode === 'partial' ? 1 : 0)));
     };
     const finish = (e: PointerEvent) => {
       this.stopLoop();
       this.userBox.remove();
+      this.set({ userSelectionActive: false, userSelectionRect: null });
       if (!started) return;
       this.preventClick();
       this.showSelection(true);
@@ -365,7 +397,7 @@ export class Input {
       move: (e) => {
         last = this.point(e, bounds);
         if (!started) {
-          if (Math.hypot(last.x - p0.x, last.y - p0.y) <= (byKey ? 0 : 1)) return;
+          if (Math.hypot(last.x - p0.x, last.y - p0.y) <= (byKey ? 0 : f.options.paneDragThreshold ?? f.options.paneClickDistance ?? 1)) return;
           started = true;
           this.showSelection(false);
           f.surface.append(this.userBox);
@@ -382,7 +414,8 @@ export class Input {
   }
 
   /** The frame around a box selection, which drags all of it. */
-  private showSelection(on: boolean) {
+  showSelection(on: boolean) {
+    this.set({ nodesSelectionActive: on });
     this.selectionActive = on;
     if (!on) this.selectionBox.remove();
     this.flow.invalidate();
@@ -421,17 +454,18 @@ export class Input {
     const anchor = target.closest('.react-flow__edgeupdater');
     return anchor ? (anchor.classList.contains('react-flow__edgeupdater-source') ? 'source' : 'target') : undefined;
   }
-  /** Which end of an edge on the GPU can be picked up at a flow point. */
   /** The edge on the GPU at the pointer: near its line, or in one of the circles at its ends that reconnect it. */
   private edgeUnder(ev: MouseEvent): number | undefined {
     const f = this.flow;
-    const p = this.point(ev);
+    // A press can lie between two pixels, but Chromium rounds a click down. Both must find the same edge.
+    const p = this.point({ clientX: Math.floor(ev.clientX), clientY: Math.floor(ev.clientY) });
     const index = f.edgeIndexAt(p.x, p.y);
     if (index !== undefined || !f.options.onReconnect || f.rules.radius <= 10) return index;
     // Circles of the usual size lie within reach of the line.
     const wide = f.edgeIndexAt(p.x, p.y, 2 * f.rules.radius);
     return wide !== undefined && this.endAt(wide, f.screenToFlowPosition({ x: ev.clientX, y: ev.clientY })) ? wide : undefined;
   }
+  /** Which end of an edge on the GPU can be picked up at a flow point. */
   private endAt(index: number, p: XY): HandleType | undefined {
     const f = this.flow;
     const can = f.rules.reconnectable(f.edgeAt(index));
@@ -578,6 +612,7 @@ export class Input {
       this.clickStart = { el, from: this.describe(el) };
       el.classList.add('clickconnecting');
       const { nodeId, id, type } = this.clickStart.from;
+      this.set({ connectionClickStartHandle: { nodeId, id, type } });
       this.flow.options.onClickConnectStart?.(ev, { nodeId, handleId: id, handleType: type });
       return;
     }
@@ -590,7 +625,8 @@ export class Input {
       to: { x: r.to.x, y: r.to.y }, toHandle: r.to, toPosition: r.to.position, toNode: this.flow.getInternalNode(r.to.nodeId) ?? null, pointer: this.flow.screenToFlowPosition({ x: ev.clientX, y: ev.clientY }),
     });
   }
-  private clearClickStart() {
+  clearClickStart() {
+    this.set({ connectionClickStartHandle: null });
     this.clickStart?.el.classList.remove('clickconnecting');
     this.clickStart = undefined;
   }
@@ -697,7 +733,15 @@ export class Input {
     if (!arrow || !(target === this.selectionBox || (node?.selected && f.isDraggable(node)))) return;
     ev.preventDefault();
     const count = f.e.bf_nudge(f.h, arrow[0], arrow[1], ev.shiftKey ? 4 : 1);
-    f.emit(f.readChanges(count, count, false));
+    const changes = f.readChanges(count, count, false);
+    const r = node && f.getRect(node.id);
+    const moved = node && changes.nodes.find((c) => c.id === node.id);
+    if (r && moved?.type === 'position' && moved.position) {
+      r.x += moved.position.x - node.position.x;
+      r.y += moved.position.y - node.position.y;
+    }
+    f.change(changes);
+    if (r) f.announce(f.labels['node.a11yDescription.ariaLiveMessage']({ direction: ev.key.slice(5).toLowerCase(), x: Math.trunc(r.x), y: Math.trunc(r.y) }));
   }
 
   private deleteSelected() {

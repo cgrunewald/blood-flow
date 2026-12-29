@@ -1,10 +1,16 @@
 import { type ConnectionState, type FlowEdge, type FlowInstance, type FlowNode, isTyping, type InternalNode, type KeyCode, Keys, type NodeConnection, type NodeChangeset, type EdgeChangeset, type Selection, type Viewport } from '@blood-flow/core';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { IDLE } from './stores';
 import { none, NOTHING, ORIGIN, useFlow, useHolder, useNodeId } from './context';
 
-const same = (a: unknown, b: unknown): boolean => {
+export const same = (a: unknown, b: unknown): boolean => {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false;
+  if ((a instanceof Map && b instanceof Map) || (a instanceof Set && b instanceof Set)) {
+    if (a.size !== b.size) return false;
+    for (const [k, v] of a.entries()) if (!b.has(k) || (b instanceof Map && !Object.is(v, b.get(k)))) return false;
+    return true;
+  }
   const [ka, kb] = [Object.keys(a), Object.keys(b)];
   return ka.length === kb.length && ka.every((k) => Object.is((a as any)[k], (b as any)[k]));
 };
@@ -35,7 +41,6 @@ export function useViewport<T>(select?: (viewport: Viewport) => T): T | Viewport
 }
 
 export interface NoConnection { inProgress: false; isValid: null; from: null; fromHandle: null; fromPosition: null; fromNode: null; to: null; toHandle: null; toPosition: null; toNode: null; pointer: null }
-const IDLE: NoConnection = { inProgress: false, isValid: null, from: null, fromHandle: null, fromPosition: null, fromNode: null, to: null, toHandle: null, toPosition: null, toNode: null, pointer: null };
 /** The connection being made, with `inProgress` saying whether there is one, or what `select` makes of it. */
 export function useConnection(): ConnectionState | NoConnection;
 export function useConnection<T>(select: (connection: ConnectionState | NoConnection) => T): T;

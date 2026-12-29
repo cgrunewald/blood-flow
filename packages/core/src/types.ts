@@ -41,6 +41,8 @@ export interface FlowNode<D = any> {
   targetPosition?: Side;
   ariaLabel?: string;
   ariaRole?: string;
+  /** Where its handles are, for drawing edges on a server. In a browser they are measured. */
+  handles?: (Pick<NodeHandle, 'type' | 'position' | 'x' | 'y'> & Partial<NodeHandle>)[];
 }
 
 export interface NodeHandle { id: string | null; type: HandleType; nodeId: string; position: Side; x: number; y: number; width: number; height: number }
@@ -163,6 +165,34 @@ type NodeDrag = (event: PointerEvent, node: FlowNode, nodes: FlowNode[]) => void
 type SelectionDrag = (event: PointerEvent, nodes: FlowNode[]) => void;
 type Move = (event: Event | null, viewport: Viewport) => void;
 
+export const LABELS = {
+  'node.a11yDescription.default': 'Press enter or space to select a node. You can then use the arrow keys to move the node around. Press delete to remove it and escape to cancel.',
+  'node.a11yDescription.keyboardDisabled': 'Press enter or space to select a node. Press delete to remove it and escape to cancel.',
+  'node.a11yDescription.ariaLiveMessage': ({ direction, x, y }: { direction: string; x: number; y: number }) => `Moved selected node ${direction}. New position, x: ${x}, y: ${y}`,
+  'edge.a11yDescription.default': 'Press enter or space to select an edge. You can then press delete to remove it or escape to cancel.',
+  'controls.ariaLabel': 'Control Panel',
+  'controls.zoomIn.ariaLabel': 'Zoom In',
+  'controls.zoomOut.ariaLabel': 'Zoom Out',
+  'controls.fitView.ariaLabel': 'Fit View',
+  'controls.interactive.ariaLabel': 'Toggle Interactivity',
+  'minimap.ariaLabel': 'Mini Map',
+  'handle.ariaLabel': 'Handle',
+};
+export type Labels = typeof LABELS;
+
+/** What the user is doing with the pane. A new object whenever any of it changes. */
+export interface Interaction {
+  paneDragging: boolean;
+  userSelectionActive: boolean;
+  nodesSelectionActive: boolean;
+  multiSelectionActive: boolean;
+  /** In pixels of the pane, except for the corner it started from, which is in flow coordinates. */
+  userSelectionRect: { x: number; y: number; width: number; height: number; startX: number; startY: number } | null;
+  /** The first of two handles that are connected by clicking them. */
+  connectionClickStartHandle: { nodeId: string; id: string | null; type: HandleType } | null;
+}
+export type ChangeMiddleware<C> = (changes: C[]) => C[];
+
 /** Names, meanings and defaults are React Flow's. */
 export interface FlowOptions {
   defaultViewport?: Viewport;
@@ -211,6 +241,8 @@ export interface FlowOptions {
   autoPanSpeed?: number;
   elevateNodesOnSelect?: boolean;
   elevateEdgesOnSelect?: boolean;
+  /** `basic` raises what is selected, `auto` also keeps each group with its nodes above the group before, `manual` leaves it all to `zIndex`. */
+  zIndexMode?: 'basic' | 'auto' | 'manual';
 
   /** `true`, or the mouse buttons that pan. */
   panOnDrag?: boolean | number[];
@@ -225,6 +257,9 @@ export interface FlowOptions {
   zoomOnPinch?: boolean;
   zoomOnDoubleClick?: boolean;
   preventScrolling?: boolean;
+  /** How far the pointer must move before the pane pans, or selects with `selectionOnDrag`. Less is a click. Defaults to 1. */
+  paneDragThreshold?: number;
+  /** The former name of `paneDragThreshold`. */
   paneClickDistance?: number;
   selectionOnDrag?: boolean;
   selectionMode?: 'full' | 'partial';
@@ -243,9 +278,21 @@ export interface FlowOptions {
   /** `default` (bezier), `straight`, `step` or `smoothstep`. */
   connectionLineType?: string;
   connectionLineStyle?: Record<string, any>;
+  /** Style of the `svg` around that line. */
+  connectionLineContainerStyle?: Record<string, any>;
   /** Draws no line for a connection being made, because the host does. */
   ownConnectionLine?: boolean;
   isValidConnection?: (connection: Connection) => boolean;
+
+  /** Size of the pane where it can't be measured: on a server, or while it isn't shown. */
+  width?: number;
+  height?: number;
+  /** Shows the flow in light or dark, whatever the page does. */
+  forceColorMode?: 'light' | 'dark' | 'system';
+  /** What screen readers and tooltips say. What is left out stays in English. */
+  ariaLabelConfig?: Partial<Labels>;
+  /** Logs every change that is reported. */
+  debug?: boolean;
 
   /** Edge colours as CSS colours. */
   edgeColor?: string;

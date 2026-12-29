@@ -40,7 +40,7 @@ export interface Exports {
   bf_node_edges_gpu(h: bigint, slot: number, ptr: number, len: number): number;
   bf_edge_ends(h: bigint, edge: number, ptr: number, len: number): number;
   bf_visible_edges(h: bigint, w: number, ht: number, margin: number, hostOnly: number, ptr: number, len: number): number;
-  bf_edge_at(h: bigint, px: number, py: number, radius: number): number;
+  bf_edge_at(h: bigint, px: number, py: number, radius: number, below: number): number;
   bf_closest_handle(h: bigint, px: number, py: number, radius: number, from: number, fromSource: number, fromId: number, ptr: number, len: number): number;
   bf_bezier(ax: number, ay: number, sa: number, bx: number, by: number, sb: number, curvature: number, ptr: number, len: number): void;
   bf_edge_center(ax: number, ay: number, bx: number, by: number, ptr: number, len: number): void;
@@ -62,9 +62,14 @@ export function core(): [Exports, Scratch] {
   return loaded;
 }
 
+/** The same, or nothing before it has loaded. */
+export const coreIfLoaded = () => loaded;
+
 export function loadCore(url: string | URL): Promise<Exports> {
   return (loading ??= (async () => {
-    const { instance } = await WebAssembly.instantiateStreaming(fetch(url), {});
+    // Node can't fetch files. The import is hidden from bundlers for browsers, which have no such module.
+    const fs = String(url).startsWith('file:') && (globalThis as any).process?.getBuiltinModule?.('node:fs');
+    const { instance } = fs ? await WebAssembly.instantiate(await fs.promises.readFile(new URL(url)), {}) as unknown as WebAssembly.WebAssemblyInstantiatedSource : await WebAssembly.instantiateStreaming(fetch(url), {});
     const e = instance.exports as unknown as Exports;
     e.__wasm_call_ctors?.();
     loaded = [e, new Scratch(e)];

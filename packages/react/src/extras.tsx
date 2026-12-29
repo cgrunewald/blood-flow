@@ -1,5 +1,5 @@
 import {
-  type Align, type BackgroundOptions, boundsOf, CONTROL_LABELS, createBackground, createMiniMap, type Flow, type FlowNode, getEdgeToolbarTransform, getNodeToolbarTransform, ICONS, isInteractive,
+  type Align, type BackgroundOptions, boundsOf, controlLabel, createBackground, createMiniMap, type Flow, type FlowNode, getEdgeToolbarTransform, getNodeToolbarTransform, ICONS, isInteractive,
   type ControlsOptions, type MiniMapOptions, panelClass, type PanelPosition, RESIZE_CORNERS, RESIZE_LINES, type ResizeControlVariant, type ResizeOptions, setInteractive, type Side,
 } from '@blood-flow/core';
 import { type ButtonHTMLAttributes, type ComponentType, type CSSProperties, type HTMLAttributes, memo, type MouseEvent, type ReactNode, type Ref, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -56,6 +56,11 @@ export const MiniMap = memo(function MiniMap({ style, nodeComponent, ...options 
   const map = useExtra(createMiniMap, o, style);
   return map && nodeComponent ? createPortal(<OwnMiniMapNodes Node={nodeComponent} o={o} />, map.nodesEl) : null;
 });
+/** The node that a minimap would show, to build your own `nodeComponent` on. */
+export const MiniMapNode = memo(function MiniMapNode({ id, x, y, width, height, style, color, strokeColor, strokeWidth, className, borderRadius, shapeRendering, selected, onClick }: MiniMapNodeProps) {
+  return <rect className={['react-flow__minimap-node', selected && 'selected', className].filter(Boolean).join(' ')} {...{ x, y, width, height, shapeRendering }} rx={borderRadius} ry={borderRadius}
+    style={{ fill: color || (style?.background as string) || style?.backgroundColor, stroke: strokeColor, strokeWidth }} onClick={onClick && ((ev) => onClick(ev, id))} />;
+});
 function OwnMiniMapNodes({ Node, o }: { Node: ComponentType<MiniMapNodeProps>; o: MiniMapOptions }) {
   const flow = useFlow();
   useNodes();
@@ -84,13 +89,14 @@ export const Controls = memo(function Controls({
 }: ControlsProps) {
   const flow = useFlow();
   const it = useReactFlow();
+  useSyncExternalStore(flow?.subscribeOptions ?? (() => () => {}), () => flow?.options.ariaLabelConfig, () => undefined);
   const interactive = useSyncExternalStore(flow?.subscribeOptions ?? (() => () => {}), () => !flow || isInteractive(flow), () => true);
   const [most, least] = useViewport((v) => [v.zoom >= (flow?.options.maxZoom ?? 2), v.zoom <= (flow?.options.minZoom ?? 0.5)]);
   const button = (name: 'zoomIn' | 'zoomOut' | 'fitView' | 'interactive', icon: keyof typeof ICONS, run: () => void, disabled?: boolean) => (
-    <ControlButton className={`react-flow__controls-${name.toLowerCase()}`} title={CONTROL_LABELS[name]} aria-label={CONTROL_LABELS[name]} onClick={run} disabled={disabled}><Icon name={icon} /></ControlButton>
+    <ControlButton className={`react-flow__controls-${name.toLowerCase()}`} title={controlLabel(flow, name)} aria-label={controlLabel(flow, name)} onClick={run} disabled={disabled}><Icon name={icon} /></ControlButton>
   );
   return (
-    <Panel className={['react-flow__controls', orientation, className].filter(Boolean).join(' ')} position={position} style={style} aria-label={label ?? CONTROL_LABELS.controls}>
+    <Panel className={['react-flow__controls', orientation, className].filter(Boolean).join(' ')} position={position} style={style} aria-label={label ?? flow?.labels['controls.ariaLabel'] ?? 'Control Panel'}>
       {showZoom && button('zoomIn', 'zoomIn', () => { void it.zoomIn(); onZoomIn?.(); }, most)}
       {showZoom && button('zoomOut', 'zoomOut', () => { void it.zoomOut(); onZoomOut?.(); }, least)}
       {showFitView && button('fitView', 'fitView', () => { void it.fitView(fitViewOptions); onFitView?.(); })}

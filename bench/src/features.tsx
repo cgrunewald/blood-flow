@@ -5,7 +5,7 @@ import { useMemo } from 'react';
 
 const q = new URLSearchParams(location.search);
 const blood = q.get('features') === 'bf';
-const { gpu, resizer = {}, only, control, defaults, minimap, background, noExtras, nodes: patch = {}, edges: edgePatch = {}, ...options } = JSON.parse(q.get('options') ?? '{}');
+const { gpu, resizer = {}, only, control, defaults, minimap, background, noExtras, middleware, nodes: patch = {}, edges: edgePatch = {}, ...options } = JSON.parse(q.get('options') ?? '{}');
 const lib: any = blood ? bf : rf;
 const { Handle: H, NodeResizer, NodeResizeControl, NodeToolbar, BaseEdge, EdgeLabelRenderer, EdgeToolbar, Background, MiniMap, Controls, ControlButton, Panel, ReactFlowProvider, getBezierPath, reconnectEdge } = lib;
 const Root: any = blood ? bf.BloodFlow : rf.ReactFlow;
@@ -58,6 +58,18 @@ const events = Object.fromEntries([
   ...['onPaneClick', 'onPaneContextMenu', 'onPaneMouseEnter', 'onPaneMouseLeave'].map((k) => [k, () => log.push([k])]),
 ]);
 
+const change = (cs: any[]) => (middleware ? cs.map((c) => (c.type === 'position' && c.position ? { ...c, position: { x: c.position.x, y: 100 } } : c)) : cs);
+/** What the stores hold, without what only one library has. */
+const stored = (s: any) => {
+  const [o, v, n, e, c] = [s.optionsStore, s.viewportStore, s.nodesStore, s.edgesStore, s.connectionStore].map((x) => x.getState());
+  const options = ['minZoom', 'maxZoom', 'nodesDraggable', 'elementsSelectable', 'snapToGrid', 'snapGrid', 'nodeOrigin', 'connectionMode', 'connectionRadius', 'autoPanSpeed', 'nodesSelectionActive', 'userSelectionActive', 'multiSelectionActive', 'ariaLiveMessage', 'hasDefaultNodes', 'zIndexMode', 'rfId'];
+  return {
+    options: options.map((k) => [k, o[k]]), view: [...v.transform, v.width, v.height].map(round), dragging: v.paneDragging, nodes: [...n.nodeLookup].map(([id, x]: any) => [id, box({ ...x.internals.positionAbsolute, ...x.measured }), x.internals.z]), ready: n.nodesInitialized,
+    parents: [...n.parentLookup].map(([id, m]: any) => [id, [...m.keys()]]).sort(), edges: [...e.edgeLookup.keys()],
+    connections: [...e.connectionLookup].filter(([, m]: any) => m.size).map(([k, m]: any) => [k, [...m].map(([key, x]: any) => `${key} ${x.edgeId}`).sort()]).sort(), connecting: c.connection.inProgress, click: c.connectionClickStartHandle,
+  };
+};
+
 function Outside() {
   const it = lib.useReactFlow();
   const connections = lib.useNodeConnections({ id: 'b' });
@@ -67,13 +79,21 @@ function Outside() {
   const zoom = lib.useViewport().zoom;
   const ready = lib.useNodesInitialized();
   const space = lib.useKeyPress('Space');
+  const stores = lib.useReactFlowStoreApi();
+  const moved = lib.useNodesStore(lib.useShallow((s: any) => s.nodes.filter((n: any) => n.selected).map((n: any) => n.id)));
+  const scale = lib.useViewportStore((s: any) => s.transform[2]);
+  const threshold = lib.useOptionsStore((s: any) => s.nodeDragThreshold);
+  const joined = lib.useEdgesStore((s: any) => s.connectionLookup.get('b-target')?.size);
+  const wires = lib.useConnectionStore((s: any) => s.connection.inProgress);
+  const area = lib.useSelectionStore((s: any) => (s.userSelectionRect ? ['x', 'y', 'width', 'height', 'startX', 'startY'].map((k) => round(s.userSelectionRect[k])).join() : 'none'));
+  lib.experimental_useOnNodesChangeMiddleware(change);
   const save = lib.useKeyPress(['Control+s', 'x']);
   if (connection !== 'idle' && log.at(-1)?.[1] !== connection) log.push(['connecting', connection]);
   Object.assign(window, {
-    it, lib, log,
+    it, lib, log, stores, stored: () => stored(stores),
     seen: () => ({
       connections: connections.map((c: any) => `${c.edgeId} ${c.source} ${c.target}`).sort(), data: data.map((d: any) => [d.id, d.type, d.data]),
-      free: inside && box({ ...inside.internals.positionAbsolute, ...inside.measured }), zoom: round(zoom), ready, space, save, nodeCount: lib.useNodes.length,
+      free: inside && box({ ...inside.internals.positionAbsolute, ...inside.measured }), zoom: round(zoom), ready, space, save, moved, scale, threshold, joined, wires, area, nodeCount: lib.useNodes.length,
     }),
   });
   return null;
@@ -135,6 +155,10 @@ Object.assign(window, {
       panels: all('.react-flow__panel').filter((p) => !p.className.includes('attribution')).map((p) => String(at(p))).sort(),
       map: map && [map.getAttribute('viewBox')!.split(' ').map((v) => Math.round(+v * 10) / 10).join(' '), document.querySelector('.react-flow__minimap-mask')!.getAttribute('d')!.replace(/\s+/g, ' ').replace(/-?\d+\.?\d*(e-?\d+)?/g, (v) => String(Math.round(+v * 10) / 10 + 0))],
       phase,
+      stacking: [...all('.react-flow__node').map((e) => `${e.dataset.id} ${e.style.zIndex}`), ...all('.react-flow__edge').map((e) => `${e.dataset.id} ${(e.closest('svg') as any).style.zIndex}`)].sort(),
+      said: document.querySelector('[aria-live]')?.textContent || '',
+      told: all('[id*="node-desc"],[id*="edge-desc"]').map((e) => e.textContent),
+      dark: getComputedStyle(document.querySelector('.react-flow')!).colorScheme.replace('normal', 'light dark'),
       controls: all('.react-flow__resize-control').map((c) => String(at(c))).sort(),
       focus: ((e) => (e?.closest('.react-flow') ? e.dataset?.id ?? e.className : 'outside'))(document.activeElement as any),
       seen: (window as any).seen(),

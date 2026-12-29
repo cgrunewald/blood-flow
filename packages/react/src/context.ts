@@ -1,4 +1,5 @@
 import { Flow, type FlowInstance, type InternalNode, type Viewport } from '@blood-flow/core';
+import { createStores, type ReactFlowStoreApi } from './stores';
 import { createContext, useContext, useSyncExternalStore } from 'react';
 
 export const NOTHING: never[] = [];
@@ -11,6 +12,10 @@ export class Holder {
   private listeners = new Set<() => void>();
   private waiting: ((flow: Flow) => void)[] = [];
   readonly instance = createDeferred(this);
+  /** Whether the flow keeps its own nodes and edges. */
+  keeps = { nodes: false, edges: false };
+  private made?: ReactFlowStoreApi;
+  get stores() { return (this.made ??= createStores(this)); }
 
   get = () => this.flow;
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => void this.listeners.delete(fn); };

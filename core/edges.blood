@@ -81,6 +81,7 @@ fn Flow.edge_handle(f: Flow, slot: u32, id: u32, source: bool) -> Option<Handle>
 
 /// An edge's stacking order. Edges inside a group must show above it, so they rise with their nodes.
 pub fn Flow.edge_z(f: Flow, e: Edge) -> f64 {
+    if f.manual_z { return e.z_index }
     let own: f64 = if f.elevate_edges && e.flags & SELECTED != 0 { e.z_index + SELECTED_Z } else { e.z_index }
     own + std.f64.max(f.lift(e.s.to_u64()), f.lift(e.t.to_u64()))
 }
@@ -153,7 +154,7 @@ pub fn Flow.visible_edges(f: Flow, width: f64, height: f64, margin: f64, host_on
     n
 }
 
-fn segment_distance(p: Pt, a: Pt, b: Pt) -> f64 {
+pub fn segment_distance(p: Pt, a: Pt, b: Pt) -> f64 {
     let dx: f64 = b.x - a.x
     let dy: f64 = b.y - a.y
     let len: f64 = dx * dx + dy * dy
@@ -191,9 +192,11 @@ fn edge_distance(p: Pt, e: Ends, kind: u32) -> f64 {
 }
 
 /// The topmost edge within `radius` of flow point `p`, or `NONE`.
-pub fn Flow.edge_at(f: Flow, p: Pt, radius: f64) -> u32 {
-    for r in 0..f.edges.len() {
-        let k: u64 = f.edges.len() - 1 - r
+/// Looks only at edges before `below`, or at all for `NONE`.
+pub fn Flow.edge_at(f: Flow, p: Pt, radius: f64, below: u32) -> u32 {
+    let n: u64 = if below == NONE { f.edges.len() } else { below.to_u64() }
+    for r in 0..n {
+        let k: u64 = n - 1 - r
         let e: Edge = f.edges[k]
         let .Some(q) = f.ends(e) else { continue }
         // Curves can bulge past their ends by up to about half their length, or 25 * sqrt(length).

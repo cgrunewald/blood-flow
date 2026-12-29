@@ -19,7 +19,7 @@ const press = (...keys) => async (p) => { for (const k of keys) await p.keyboard
 const wheel = (x, y, dx, dy, key) => async (p) => { await p.mouse.move(x, y); if (key) await p.keyboard.down(key); await p.mouse.wheel(dx, dy); await p.waitForTimeout(60); if (key) await p.keyboard.up(key); await p.waitForTimeout(250); };
 const hover = (...points) => async (p) => { for (const [x, y] of points) { await p.mouse.move(x, y); await p.waitForTimeout(50); } };
 /** Runs code in the page with the instance as `it`, and compares what it returns. */
-const run = (code) => async (p) => { (p.answers ??= []).push(await p.evaluate(`(async () => { const { it, lib } = window; return ${code}; })()`)); await p.waitForTimeout(60); };
+const run = (code) => async (p) => { (p.answers ??= []).push(await p.evaluate(`(async () => { const { it, lib, stores, stored, log } = window; const get = (name) => stores[name + 'Store'].getState(); return ${code}; })()`)); await p.waitForTimeout(60); };
 const button = (title) => (p) => p.locator(`.react-flow__controls-button[title="${title}"]`).click();
 const onMap = (fx, fy, tx, ty) => async (p) => {
   const b = await p.locator('.react-flow__minimap-svg').boundingBox();
@@ -94,7 +94,7 @@ const cases = {
   'delete an edge by key': [press('Tab', 'Space', 'Backspace')],
   'edges out of reach': [press('Tab'), { options: { edgesFocusable: false, noExtras: true } }],
   // Only the outermost node: React Flow centres on a child's position within its parent, so it shows the wrong place.
-  'tab brings a node into view': [press('Shift+Tab'), still, { skip: ['lines', 'ends', 'labels'], options: { noExtras: true, edgesFocusable: false } }],
+  'tab brings a node into view': [press('Shift+Tab'), still, { skip: ['lines', 'ends', 'labels', 'stacking'], options: { noExtras: true, edgesFocusable: false } }],
 
   'zoom with the buttons': [button('Zoom In'), still, button('Zoom In'), still, button('Zoom Out'), still],
   'zoom as far as it goes': [button('Zoom In'), still, { options: { maxZoom: 1.1 } }],
@@ -133,6 +133,41 @@ const cases = {
   'instance: view': [run('it.setViewport({ x: 10, y: 20, zoom: 0.8 })'), run('it.setCenter(500, 300, { zoom: 1.5 })'), run('it.fitBounds({ x: 0, y: 0, width: 400, height: 300 }, { padding: 0.2 })'), run('it.zoomTo(0.7)'), run('it.getZoom()'), run('it.fitView({ nodes: [{ id: "a" }, { id: "b" }] })')],
   'instance: fit a new node': [run('(it.addNodes({ id: "new", type: "box", position: { x: 2500, y: 60 }, width: 80, height: 40, data: {} }), it.fitView())')],
   'its own state': [drag(A, [150, 130]), drag([290, 80], [490, 80]), click(...B), press('Backspace'), run('it.getNodes().map((n) => n.id)'), run('it.getEdges().map((e) => e.id)'), { options: { defaults: true } }],
+  'stores: as they start': [run('stored()')],
+  'stores: after some work': [click(...A), drag(A, [150, 130]), click(...B, { key: 'Control' }), drag([700, 600], [760, 560]), wheel(300, 300, 0, 130), run('stored()')],
+  'stores: while panning': [drag([700, 600], [760, 560], { keep: true }), run('stored()')],
+  'stores: while selecting': [drag([20, 15], [600, 160], { key: 'Shift', keep: true }), run('stored()'), { options: { autoPanOnSelection: false } }],
+  'stores: after selecting': [drag([20, 15], [600, 160], { key: 'Shift' }), run('stored()'), { options: { autoPanOnSelection: false } }],
+  'stores: while connecting': [drag([90, 80], [490, 80], { keep: true }), run('[get("connection").connection.fromNode.id, get("connection").connection.toNode?.id, get("connection").connection.isValid, get("connection").connection.inProgress]')],
+  'stores: while connecting by clicks': [click(90, 80), run('get("connection").connectionClickStartHandle')],
+  'stores: their own state': [run('[get("options").hasDefaultNodes, get("options").hasDefaultEdges]'), { options: { defaults: true } }],
+  'stores: select': [
+    run('(get("options").addSelectedNodes(["a", "free"]), null)'), run('(get("options").addSelectedEdges(["ab"]), null)'), run('(get("options").addSelectedNodes(["b"]), null)'), run('stored()'),
+    run('(get("options").unselectNodesAndEdges({ nodes: [it.getNode("b")], edges: [] }), null)'), run('(get("options").addSelectedNodes(["b", "c"]), null)'), run('(get("options").resetSelectedElements(), null)'), run('stored()'),
+  ],
+  'stores: actions': [
+    run('(get("options").setMinZoom(0.9), get("options").setMaxZoom(1.2), null)'), wheel(300, 300, 0, 900), run('stored()'), run('get("options").panBy({ x: 30, y: -20 })'), run('get("options").setCenter(300, 200, { zoom: 1 })'),
+    run('(get("options").setNodeExtent([[0, 0], [600, 600]]), null)'), run('stored().nodes'),
+  ],
+  'stores: write options': [run('(stores.optionsStore.setState({ nodesDraggable: false, elementsSelectable: false }), null)'), drag(A, [150, 130]), click(...B), { options: { panOnDrag: false } }],
+  'stores: hide the selection': [drag([20, 15], [600, 160], { key: 'Shift' }), run('(stores.optionsStore.setState({ nodesSelectionActive: false }), null)'), run('!!document.querySelector(".react-flow__nodesselection-rect")'), { options: { autoPanOnSelection: false } }],
+  'stores: listen': [run('(window.heard = 0, stores.viewportStore.subscribe((s, was) => { if (s.transform !== was.transform) window.heard = [s.transform[0], was.transform[0]]; }), null)'), run('it.setViewport({ x: 5, y: 6, zoom: 1 })'), run('window.heard')],
+  'changes on their way': [drag(A, [150, 130]), click(...B), press('ArrowDown'), run('(it.updateNode("c", { position: { x: 500, y: 7 } }), null)'), { options: { middleware: true } }],
+
+  'stacking: auto': [click(150, 210), { options: { zIndexMode: 'auto' } }],
+  'stacking: auto, a node in the second group': [click(550, 340), { options: { zIndexMode: 'auto', edges: { ag: { zIndex: 3 } } } }],
+  'stacking: manual': [click(...A), click(320, 95, { key: 'Control' }), { options: { zIndexMode: 'manual', nodes: { a: { zIndex: 5 } }, edges: { ab: { zIndex: 2 } } } }],
+  'stacking: basic': [click(...A), click(150, 210, { key: 'Control' })],
+  'a pan too short': [drag([700, 600], [712, 609]), { options: { paneDragThreshold: 20 } }],
+  'a pan long enough': [drag([700, 600], [760, 560]), { options: { paneDragThreshold: 20 } }],
+  'a selection too short': [click(...A), drag([700, 600], [712, 609]), { options: { selectionOnDrag: true, paneDragThreshold: 20 } }],
+  'moving is announced': [click(...A), press('ArrowRight', 'ArrowRight', 'Shift+ArrowDown')],
+  'other words': [button('Größer'), still, { options: { ariaLabelConfig: { 'controls.zoomIn.ariaLabel': 'Größer', 'node.a11yDescription.default': 'Wählen', 'edge.a11yDescription.default': 'Kante', 'minimap.ariaLabel': 'Karte' } } }],
+  'without keyboard help': [{ options: { disableKeyboardA11y: true } }],
+  'dark': [{ options: { forceColorMode: 'dark' } }],
+  'light': [{ options: { forceColorMode: 'light' } }],
+  'style around the connection line': [drag([90, 80], [490, 80], { keep: true }), run('document.querySelector("svg.react-flow__connectionline").style.opacity'), { options: { connectionLineContainerStyle: { opacity: 0.5 } } }],
+
   'functions': [
     run('[lib.isNode(it.getNode("a")), lib.isNode(it.getEdge("ab")), lib.isEdge(it.getEdge("ab")), lib.isEdge(it.getNode("a")), lib.isNode(3)].map(Boolean)'),
     run('lib.getEdgeCenter({ sourceX: 9, sourceY: 2, targetX: -40, targetY: 71 })'), run('lib.getBezierEdgeCenter({ sourceX: 9, sourceY: 2, targetX: -40, targetY: 71, sourceControlX: 5, sourceControlY: 30, targetControlX: 11, targetControlY: 44 })'),
@@ -177,6 +212,7 @@ async function play(page, name, steps, errors) {
   if (gpu) {
     const shown = Object.keys(got.lines);
     want.lines = Object.fromEntries(Object.entries(want.lines).filter(([id]) => shown.includes(id)));
+    want.stacking = want.stacking.filter((e) => got.stacking.includes(e) || !(e.split(' ')[0] in want.edges) || shown.includes(e.split(' ')[0]));
     want.ends = want.ends.filter((e) => shown.includes(e.split(' ')[0]));
     if (got.focus === 'outside' && !name.includes('key') && !name.includes('tab')) want.focus = got.focus;
   }

@@ -93,7 +93,7 @@ pub fn abi_borrow_handles(h: u64, from: u32, slots: [u32]) {
 }
 
 /// Settings: snap (0 or 1), snap x, snap y, elevate, loose, min zoom, max zoom, node extent (4),
-/// view extent (4), elevate edges.
+/// view extent (4), elevate edges, manual stacking.
 @export("bf_configure")
 pub fn abi_configure(h: u64, s: [f64]) {
     std.hot.with_box_mut<Flow, ()>(h) { mut f =>
@@ -107,6 +107,7 @@ pub fn abi_configure(h: u64, s: [f64]) {
         f.node_extent = Extent { x0: s[7], y0: s[8], x1: s[9], y1: s[10] }
         f.view.extent = Extent { x0: s[11], y0: s[12], x1: s[13], y1: s[14] }
         f.elevate_edges = s[15] == 1.0
+        f.manual_z = s[16] == 1.0
         f.place_all()
     }
 }
@@ -411,8 +412,8 @@ pub fn abi_visible_edges(h: u64, width: f64, height: f64, margin: f64, host_only
 }
 
 @export("bf_edge_at")
-pub fn abi_edge_at(h: u64, px: f64, py: f64, radius: f64) -> u32 {
-    std.hot.with_box<Flow, u32>(h) { f => f.edge_at(f.view.to_flow(px, py), radius) }
+pub fn abi_edge_at(h: u64, px: f64, py: f64, radius: f64, below: u32) -> u32 {
+    std.hot.with_box<Flow, u32>(h) { f => f.edge_at(f.view.to_flow(px, py), radius, below) }
 }
 
 /// Finds a handle near a pane point. Writes slot, source (1 or 0), id, side, centre x, centre y.

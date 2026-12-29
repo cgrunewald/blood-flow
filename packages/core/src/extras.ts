@@ -5,6 +5,7 @@ import { isMac } from './keys';
 import type { Side } from './paths';
 import { svg } from './svg';
 import type { FitViewOptions, FlowNode, Viewport, XY } from './types';
+import { LABELS } from './types';
 
 export type PanelPosition = 'top-left' | 'top-center' | 'top-right' | 'bottom-left' | 'bottom-center' | 'bottom-right' | 'center-left' | 'center-right';
 export const panelClass = (position: PanelPosition = 'top-left', ...more: (string | undefined)[]) => ['react-flow__panel', ...more, ...position.split('-')].filter(Boolean).join(' ');
@@ -216,7 +217,7 @@ export function createMiniMap(flow: Flow, options: MiniMapOptions = {}) {
     root.setAttribute('width', String(w));
     root.setAttribute('height', String(h));
     title.id = `react-flow__minimap-desc-${flow.id}`;
-    title.textContent = o.ariaLabel === undefined ? 'Mini Map' : o.ariaLabel;
+    title.textContent = o.ariaLabel === undefined ? flow.labels['minimap.ariaLabel'] : o.ariaLabel;
     root.setAttribute('aria-labelledby', title.id);
     changed();
   };
@@ -269,6 +270,9 @@ export function createMiniMap(flow: Flow, options: MiniMapOptions = {}) {
 
 // ── Zoom buttons ──────────────────────────────────────────────────────────────────────────────
 
+/** What a button of the controls is called. */
+export const controlLabel = (flow: Flow | null, name: 'zoomIn' | 'zoomOut' | 'fitView' | 'interactive') => (flow?.labels ?? LABELS)[`controls.${name}.ariaLabel`];
+
 /** The icons on the buttons, from React Flow (MIT): view box and path. */
 export const ICONS = {
   zoomIn: ['0 0 32 32', 'M32 18.133H18.133V32h-4.266V18.133H0v-4.266h13.867V0h4.266v13.867H32z'],
@@ -277,7 +281,6 @@ export const ICONS = {
   locked: ['0 0 25 32', 'M21.333 10.667H19.81V7.619C19.81 3.429 16.38 0 12.19 0 8 0 4.571 3.429 4.571 7.619v3.048H3.048A3.056 3.056 0 000 13.714v15.238A3.056 3.056 0 003.048 32h18.285a3.056 3.056 0 003.048-3.048V13.714a3.056 3.056 0 00-3.048-3.047zM12.19 24.533a3.056 3.056 0 01-3.047-3.047 3.056 3.056 0 013.047-3.048 3.056 3.056 0 013.048 3.048 3.056 3.056 0 01-3.048 3.047zm4.724-13.866H7.467V7.619c0-2.59 2.133-4.724 4.723-4.724 2.591 0 4.724 2.133 4.724 4.724v3.048z'],
   unlocked: ['0 0 25 32', 'M21.333 10.667H19.81V7.619C19.81 3.429 16.38 0 12.19 0c-4.114 1.828-1.37 2.133.305 2.438 1.676.305 4.42 2.59 4.42 5.181v3.048H3.047A3.056 3.056 0 000 13.714v15.238A3.056 3.056 0 003.048 32h18.285a3.056 3.056 0 003.048-3.048V13.714a3.056 3.056 0 00-3.048-3.047zM12.19 24.533a3.056 3.056 0 01-3.047-3.047 3.056 3.056 0 013.047-3.048 3.056 3.056 0 013.048 3.048 3.056 3.056 0 01-3.048 3.047z'],
 } as const;
-export const CONTROL_LABELS = { controls: 'Control Panel', zoomIn: 'Zoom In', zoomOut: 'Zoom Out', fitView: 'Fit View', interactive: 'Toggle Interactivity' };
 
 /** Whether nodes can be moved, connected or selected, as the lock button shows it. */
 export const isInteractive = ({ options: o }: Flow) => (o.nodesDraggable ?? true) || (o.nodesConnectable ?? true) || (o.elementsSelectable ?? true);
@@ -297,13 +300,12 @@ export interface ControlsOptions {
 export function createControls(flow: Flow, o: ControlsOptions = {}) {
   const el = document.createElement('div');
   el.className = panelClass(o.position ?? 'bottom-left', 'react-flow__controls', o.orientation ?? 'vertical', o.className);
-  el.setAttribute('aria-label', CONTROL_LABELS.controls);
+  const names: (() => void)[] = [() => el.setAttribute('aria-label', flow.labels['controls.ariaLabel'])];
   const button = (name: 'zoomIn' | 'zoomOut' | 'fitView' | 'interactive', run: () => void) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = `react-flow__controls-button react-flow__controls-${name.toLowerCase()}`;
-    b.title = CONTROL_LABELS[name];
-    b.setAttribute('aria-label', CONTROL_LABELS[name]);
+    names.push(() => { b.title = controlLabel(flow, name); b.setAttribute('aria-label', b.title); });
     b.addEventListener('click', run);
     el.append(b);
     return b;
@@ -325,6 +327,7 @@ export function createControls(flow: Flow, o: ControlsOptions = {}) {
   if (o.showFitView !== false) icon(button('fitView', () => void flow.instance.fitView(o.fitViewOptions)), 'fitView');
   const lock = o.showInteractive === false ? undefined : button('interactive', () => setInteractive(flow, !isInteractive(flow)));
   const refresh = () => {
+    for (const fn of names) fn();
     const { zoom } = flow.getViewport();
     if (zooms.length) {
       zooms[0].disabled = zoom >= (flow.options.maxZoom ?? 2);
