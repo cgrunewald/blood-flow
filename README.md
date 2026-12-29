@@ -4,9 +4,9 @@
 
 **Stupidly fast node diagrams, with React Flow's interface.**
 
-[Benchmarks](#benchmarks) · [Get started](#get-started) · [Examples](#examples) · [What works](#what-works) · [How it is tested](#how-it-is-tested)
+[**Try it**](https://cgrunewald.github.io/blood-flow/) · [Benchmarks](#benchmarks) · [Get started](#get-started) · [Examples](#examples) · [What works](#what-works) · [How it is tested](#how-it-is-tested)
 
-[![Watch the film: 49 seconds, with sound](docs/film.png)](film/blood-flow.mp4)
+[![Watch the film: 49 seconds, with sound](docs/film.png)](https://cgrunewald.github.io/blood-flow/)
 
 </div>
 
@@ -24,7 +24,7 @@ blood-flow draws diagrams of nodes and edges. The core is written in [Blood](htt
 
 ![Blood flowing from a beating heart through seven organs and back, and through the lungs](docs/body.webp)
 
-Where your heart sends its five litres a minute. The organs are React components and the vessels are [edges of our own](#your-own-edges-and-resizing), as wide as what flows through them. This and the other demos are in [examples/gallery](examples/gallery): run `pnpm --filter gallery dev` to play with them.
+Where your heart sends its five litres a minute. The organs are React components and the vessels are [edges of our own](#your-own-edges-and-resizing), as wide as what flows through them. This and the other demos are in [examples/gallery](examples/gallery): [play with them in your browser](https://cgrunewald.github.io/blood-flow/demos/), or run `pnpm --filter gallery dev`.
 
 ## Get started
 
@@ -410,6 +410,7 @@ node conformance/warnings.mjs           # what development builds warn about
 node conformance/server.mjs             # rendering on a server, and taking over in the browser
 sh scripts/build-native.sh && node conformance/native.mjs   # the all-Blood app
 
+sh scripts/build-site.sh                # the website, to site/dist; --publish puts it online
 node bench/run.mjs --diagrams nested,orgchart --sizes 1000 --zooms 1   # opens a Chromium window
 node conformance/layout.mjs             # layout against dagre and ELK
 node bench/auto.mjs                     # layout in a page

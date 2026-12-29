@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>blood-flow: stupidly fast node diagrams</title>
+<meta name="description" content="Node diagrams with React Flow's interface. The core is written in Blood, compiled to WebAssembly, and WebGPU draws the edges.">
+<meta name="theme-color" content="#050102">
+<meta property="og:title" content="blood-flow">
+<meta property="og:description" content="Stupidly fast node diagrams, with React Flow's interface.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://cgrunewald.github.io/blood-flow/">
+<meta property="og:image" content="https://cgrunewald.github.io/blood-flow/film.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 92'><path fill='%23ff3a2a' d='M50 90C18 64 4 46 4 27 4 13 14 4 26 4c10 0 19 6 24 16C55 10 64 4 74 4c12 0 22 9 22 23 0 19-14 37-46 63z'/></svg>">
+<style>
+* { box-sizing: border-box }
+html { color-scheme: dark; background: #050102 }
+body { margin: 0; color: #f0c9c1; font: 17px/1.55 Inter, system-ui, sans-serif; background: radial-gradient(1100px 760px at 50% 300px, #3a0806, #14030300 72%) no-repeat }
+main { width: min(1120px, 100% - 40px); margin: 0 auto; padding: 48px 0 72px }
+header { text-align: center }
+header img { display: block; width: min(420px, 80%); margin: 0 auto 14px }
+h1 { margin: 0 0 28px; font-size: clamp(19px, 2.6vw, 25px); font-weight: 500; color: #ffe6e0; text-wrap: balance }
+video { display: block; width: 100%; height: auto; aspect-ratio: 16/9; border-radius: 14px; background: #050102; box-shadow: 0 0 0 1px #ff3a2a40, 0 0 110px #ff3a2a40 }
+.go { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin: 32px 0 64px }
+.go a { padding: 11px 22px; border-radius: 10px; font-weight: 600; text-decoration: none; color: #ffd9d2; box-shadow: inset 0 0 0 1px #ff3a2a80 }
+.go a:first-child { color: #1a0302; background: #ff5a48 }
+.go a:hover { background: #ff3a2a33 } .go a:first-child:hover { background: #ff7a6a }
+a:focus-visible, video:focus-visible { outline: 3px solid #ffb3a6; outline-offset: 3px }
+h2 { margin: 0 0 6px; font-size: 25px; color: #ffe6e0 } h2 + p { margin: 0 0 22px }
+.demos { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 22px 18px; margin: 0 0 64px; padding: 0; list-style: none }
+.demos a { display: block; color: inherit; text-decoration: none }
+.demos img { display: block; width: 100%; aspect-ratio: 16/10; object-fit: cover; border-radius: 10px; box-shadow: 0 0 0 1px #ffffff1c; transition: box-shadow .15s }
+.demos a:hover img { box-shadow: 0 0 0 2px #ff5a48 }
+.demos b { display: block; margin-top: 10px; color: #ffe6e0 } .demos span { font-size: 15px }
+.numbers { max-width: 70ch } .numbers strong { color: #ff7a6a; font-weight: 650 }
+.numbers a, footer a { color: #ff9d8f }
+footer { margin-top: 56px; font-size: 14px; color: #c09891 }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="blood-flow.svg" alt="blood-flow" width="420">
+    <h1>Stupidly fast node diagrams, with React Flow's interface.</h1>
+  </header>
+  <video controls playsinline preload="metadata" poster="film.png" width="1920" height="1080" aria-label="The blood-flow film: 49 seconds, with sound">
+    <source src="blood-flow.mp4" type="video/mp4">
+    <a href="blood-flow.mp4">Watch the film</a>
+  </video>
+  <p class="go"><a href="demos/?demo=body">Play with the demos</a><a href="https://github.com/cgrunewald/blood-flow">Code on GitHub</a></p>
+
+  <h2>Eight demos, running in your browser</h2>
+  <p>Drag the nodes, pull the sliders, zoom out.</p>
+  <ul class="demos">
+    <li><a href="demos/?demo=body"><img loading="lazy" src="body.webp" alt=""><b>Circulation</b><span>Where five litres of blood a minute go</span></a></li>
+    <li><a href="demos/?demo=shader"><img loading="lazy" src="shader.webp" alt=""><b>Shader graph</b><span>Every node computes its own picture</span></a></li>
+    <li><a href="demos/?demo=tidy"><img loading="lazy" src="tidy.webp" alt=""><b>Layout</b><span>A tangle, and one button</span></a></li>
+    <li><a href="demos/?demo=galaxy"><img loading="lazy" src="galaxy.webp" alt=""><b>10,000 nodes</b><span>A galaxy of React components</span></a></li>
+    <li><a href="demos/?demo=cloud"><img loading="lazy" src="cloud.png" alt=""><b>Cloud</b><span>Groups inside groups, with live charts</span></a></li>
+    <li><a href="demos/?demo=schema"><img loading="lazy" src="schema.png" alt=""><b>Database</b><span>Point at a table to see its joins</span></a></li>
+    <li><a href="demos/?demo=olympus"><img loading="lazy" src="olympus.png" alt=""><b>Org chart</b><span>Olympus, arranged by itself</span></a></li>
+    <li><a href="demos/?demo=cat"><img loading="lazy" src="cat.png" alt=""><b>State machine</b><span>Click a state to put the cat in it</span></a></li>
+  </ul>
+
+  <section class="numbers">
+    <h2>How fast?</h2>
+    <p><strong>10,000 nodes open in 103 ms</strong>, against 1,244 ms for React Flow 13.1.0 on its faster setting. <strong>1,000 nodes in groups are arranged in 15 ms</strong>, against 2,054 ms for ELK. The <a href="https://github.com/cgrunewald/blood-flow#benchmarks">benchmarks</a> say how that was measured, and where the others win.</p>
+    <p>The core is written in <a href="https://github.com/anomalyco/blood">Blood</a> and compiled to WebAssembly, and WebGPU draws the edges. Without WebGPU they are SVG. It is early work, and used from its repository for now.</p>
+  </section>
+  <footer>MIT licence. The film is written in Blood too, with <a href="https://github.com/anomalyco/bloodshot">Bloodshot</a>.</footer>
+</main>
+</body>
+</html>
