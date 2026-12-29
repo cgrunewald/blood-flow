@@ -98,7 +98,7 @@ const nodeTypes = { table: Table };   // outside the component, so that it stays
 
 ![A shader editor: sliders in the nodes change the picture that the graph computes](docs/shader.webp)
 
-A working shader editor. Every node computes its own picture from what is plugged into it, while you drag its sliders.
+A working shader editor. The graph is compiled to a shader, and every node shows it up to that point, while you drag its sliders.
 
 Nodes can hold forms, scrolling lists, sections that open and hundreds of elements. Four things help:
 
@@ -324,7 +324,7 @@ In a few places React Flow's own behaviour looks like a mistake, and blood-flow 
 
 ![From one node out to a galaxy of 10,000, and back](docs/galaxy.webp)
 
-10,000 nodes, each a React component, and as many edges. The animation was recorded frame by frame, so it shows the diagram and not the speed. The speed is in the tables.
+10,000 nodes and as many edges. Close up the nodes are React components. From far away, where their labels couldn't be read, the demo draws them as one WebGL picture instead, because no browser moves 10,000 elements at once without dropping frames. The animation was recorded frame by frame, so it shows the diagram and not the speed. The speed is in the tables.
 
 blood-flow against React Flow 13.1.0. Pan, zoom and drag are milliseconds of main-thread work per frame; load is the time until the first full picture. Lower is better, and bold marks where blood-flow is ahead.
 

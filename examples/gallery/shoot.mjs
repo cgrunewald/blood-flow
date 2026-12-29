@@ -24,7 +24,8 @@ const centre = async (page, selector) => { const b = await page.locator(selector
 
 const demos = {
   body: { size: [1100, 800], film: async (page, frame) => { for (let i = 0; i < FPS * 2; i++) await frame(); } },
-  shader: { size: [1200, 560], film: async (page, frame) => {
+  // With `canvas`, WebGPU is off: the flags that turn it on here leave other canvases blank.
+  shader: { size: [1200, 560], canvas: true, film: async (page, frame) => {
     const p = pointer(page);
     await p.show(560, 520);
     const drag = async (name, ...stops) => {
@@ -51,7 +52,7 @@ const demos = {
     }
     await p.glide(420, 450, 8, frame);
   } },
-  galaxy: { size: [1000, 600], quality: 45, film: async (page, frame) => {
+  galaxy: { size: [1000, 600], canvas: true, quality: 45, film: async (page, frame) => {
     // Out from one node to all of them, and back in.
     const inner = await page.evaluate(() => { const n = window.flow.getNodes()[900]; return [n.position.x + 46, n.position.y + 20]; });
     const [near, far] = [1.6, 0.03];
@@ -72,9 +73,9 @@ const demos = {
 const wanted = process.argv.slice(2);
 mkdirSync(out, { recursive: true });
 const server = await serve(fileURLToPath(new URL('.', import.meta.url)));
-for (const [name, { size: [width, height], quality = 72, film }] of Object.entries(demos)) {
+for (const [name, { size: [width, height], quality = 72, canvas, film }] of Object.entries(demos)) {
   if (wanted.length && !wanted.includes(name)) continue;
-  const { browser, page: first } = await launch();
+  const { browser, page: first } = await launch({ webgpu: !canvas });
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: film ? 1 : 2 });
   await first.close();
   page.on('pageerror', (e) => console.error(`${name}:`, e.message));

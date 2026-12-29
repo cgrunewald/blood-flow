@@ -1,66 +1,85 @@
-/** A working shader editor. Every node computes its own picture from what is plugged into it. */
+/** A working shader editor. The graph becomes a GLSL shader, and every node shows it up to that point. */
 import { addEdge, Background, BloodFlow, Handle, useEdgesState, useNodesState, useReactFlow } from '@blood-flow/react';
 import { type ReactNode, useEffect, useRef } from 'react';
+import { program } from './gl';
 
 type RGB = [number, number, number];
-type Field = (x: number, y: number, t: number) => number;
-const clamp = (v: number) => Math.min(1, Math.max(0, v));
-const hash = (x: number, y: number) => { const h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return h - Math.floor(h); };
-const smooth = (v: number) => v * v * (3 - 2 * v);
-function noise(x: number, y: number) {
-  const [i, j] = [Math.floor(x), Math.floor(y)], [u, v] = [smooth(x - i), smooth(y - j)];
-  const a = hash(i, j), b = hash(i + 1, j), c = hash(i, j + 1), d = hash(i + 1, j + 1);
-  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
-}
 const ramps: Record<string, RGB[]> = {
   Magma: [[8, 4, 24], [92, 18, 92], [214, 48, 74], [255, 150, 56], [255, 246, 190]],
   Lagoon: [[4, 12, 40], [8, 66, 112], [18, 150, 150], [130, 226, 170], [250, 255, 214]],
   Orchid: [[20, 6, 46], [82, 36, 160], [196, 72, 196], [255, 150, 170], [255, 236, 214]],
 };
-const shade = (ramp: RGB[], v: number): RGB => {
-  const at = clamp(v) * (ramp.length - 1), i = Math.min(ramp.length - 2, Math.floor(at)), k = at - i;
-  return ramp[i].map((c, n) => c + (ramp[i + 1][n] - c) * k) as RGB;
-};
-const kinds: Record<string, { title: string; hue: string; inputs?: string[]; sliders: [string, number, number, number][]; make: (d: any, inputs: Field[]) => Field }> = {
-  noise: { title: 'Noise', hue: '#7c9cff', sliders: [['scale', 1, 12, 0.1], ['detail', 1, 5, 1]], make: (d) => (x, y, t) => {
-    let sum = 0, size = 0.5, s = d.scale;
-    for (let i = 0; i < d.detail; i++) { sum += size * noise(x * s + t * 0.25 + i * 7, y * s + t * 0.12); s *= 2; size /= 2; }
-    return clamp((sum / (1 - 0.5 ** d.detail) - 0.5) * 1.5 + 0.5);
-  } },
-  rings: { title: 'Rings', hue: '#4fd1a5', sliders: [['count', 1, 14, 0.1], ['speed', 0, 3, 0.1]], make: (d) => (x, y, t) => 0.5 + 0.5 * Math.sin(Math.hypot(x - 0.8, y - 0.5) * d.count * 6.283 - t * d.speed) },
-  warp: { title: 'Warp', hue: '#ff8f5a', inputs: ['image', 'by'], sliders: [['strength', 0, 1, 0.01]], make: (d, [a, by]) => (x, y, t) => { const w = (by(x, y, t) - 0.5) * d.strength; return a(x + w, y + w * 0.7, t); } },
-  blend: { title: 'Blend', hue: '#e879c6', inputs: ['a', 'b'], sliders: [['amount', 0, 1, 0.01]], make: (d, [a, b]) => (x, y, t) => a(x, y, t) * (1 - d.amount) + b(x, y, t) * d.amount },
+/** What a node adds to the shader: the body of `float f(vec2 p)`. `$name` is one of its sliders, `@name(p)` one of its inputs. */
+const kinds: Record<string, { title: string; hue: string; inputs?: string[]; sliders: [string, number, number, number][]; glsl: string }> = {
+  noise: { title: 'Noise', hue: '#7c9cff', sliders: [['scale', 1, 12, 0.1], ['detail', 1, 5, 1]], glsl: `
+    float sum = 0., size = .5, s = $scale;
+    for (int i = 0; i < int($detail); i++) { sum += size * noise(p * s + vec2(time * .25 + float(i) * 7., time * .12)); s *= 2.; size /= 2.; }
+    return clamp((sum / (1. - pow(.5, $detail)) - .5) * 1.5 + .5, 0., 1.);` },
+  rings: { title: 'Rings', hue: '#4fd1a5', sliders: [['count', 1, 14, 0.1], ['speed', 0, 3, 0.1]], glsl: 'return .5 + .5 * sin(distance(p, vec2(.8, .5)) * $count * 6.283 - time * $speed);' },
+  warp: { title: 'Warp', hue: '#ff8f5a', inputs: ['image', 'by'], sliders: [['strength', 0, 1, 0.01]], glsl: 'return @image(p + vec2(1., .7) * (@by(p) - .5) * $strength);' },
+  blend: { title: 'Blend', hue: '#e879c6', inputs: ['a', 'b'], sliders: [['amount', 0, 1, 0.01]], glsl: 'return mix(@a(p), @b(p), $amount);' },
 };
 const graph: { nodes: any[]; edges: any[] } = { nodes: [], edges: [] };
-/** Follows the edges back from a node and builds one function for it. */
-function build(id: string, seen: string[] = []): { field: Field; ramp?: RGB[] } {
-  const node = graph.nodes.find((n) => n.id === id);
-  if (!node || seen.includes(id)) return { field: () => 0 };
-  const input = (name: string) => { const e = graph.edges.find((x) => x.target === id && x.targetHandle === name); return e ? build(e.source, [...seen, id]) : { field: () => 0 }; };
-  if (node.type === 'ramp') return { field: input('value').field, ramp: ramps[node.data.ramp] };
-  if (node.type === 'screen') return input('colour');
-  const kind = kinds[node.type];
-  return { field: kind.make(node.data, (kind.inputs ?? []).map((n) => input(n).field)) };
+const COMMON = `
+uniform float time, height; uniform vec3 ramp[5]; out vec4 colour;
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float noise(vec2 p) { vec2 i = floor(p), f = fract(p), u = f * f * (3. - 2. * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y); }
+float none(vec2 p) { return 0.; }
+`;
+/** Follows the edges back from a node and writes one shader for all of it. Sliders are uniforms, so moving one compiles nothing. */
+function build(id: string) {
+  const uniforms: Record<string, number> = {};
+  const done = new Map<string, string>();
+  let source = '', ramp: RGB[] | undefined;
+  const write = (id: string, above: string[]): string => {
+    const node = graph.nodes.find((n) => n.id === id);
+    if (!node || above.includes(id)) return 'none';
+    if (done.has(id)) return done.get(id)!;
+    const input = (name: string) => { const e = graph.edges.find((x) => x.target === id && x.targetHandle === name); return e ? write(e.source, [...above, id]) : 'none'; };
+    if (node.type === 'screen') return input('colour');
+    if (node.type === 'ramp') { ramp = ramps[node.data.ramp]; return input('value'); }
+    const kind = kinds[node.type], name = `f_${id}`;
+    const inputs = Object.fromEntries((kind.inputs ?? []).map((n) => [n, input(n)]));
+    for (const [slider] of kind.sliders) { uniforms[`${name}_${slider}`] = node.data[slider]; source += `uniform float ${name}_${slider};\n`; }
+    source += `float ${name}(vec2 p) {${kind.glsl.replace(/\$(\w+)/g, `${name}_$1`).replace(/@(\w+)/g, (_, n) => inputs[n])}}\n`;
+    done.set(id, name);
+    return name;
+  };
+  const last = write(id, []);
+  return { uniforms, ramp, source: `${COMMON}${source}void main() {
+    float v = clamp(${last}(vec2(gl_FragCoord.x, height - gl_FragCoord.y) / height), 0., 1.);
+    ${ramp ? 'int i = min(3, int(v * 4.)); colour = vec4(mix(ramp[i], ramp[i + 1], v * 4. - float(i)), 1.);' : 'colour = vec4(vec3(v), 1.);'} }` };
 }
 function Picture({ id, w, h }: { id: string; w: number; h: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
-    const c = ref.current!.getContext('2d', { willReadFrequently: true })!, image = c.createImageData(w, h);
-    let frame = 0;
+    const canvas = ref.current!, gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
+    if (!gl) return;
+    let frame = 0, source = '', nodes: any, edges: any, made: WebGLProgram | undefined, built: ReturnType<typeof build>;
+    const at = (name: string) => gl.getUniformLocation(made!, name);
     const draw = (now: number) => {
-      const { field, ramp } = build(id);
-      for (let y = 0, o = 0; y < h; y++) for (let x = 0; x < w; x++, o += 4) {
-        const v = field(x / h, y / h, now / 1000);
-        const [r, g, b] = ramp ? shade(ramp, v) : [v * 255, v * 255, v * 255];
-        image.data[o] = r; image.data[o + 1] = g; image.data[o + 2] = b; image.data[o + 3] = 255;
-      }
-      c.putImageData(image, 0, 0);
       frame = requestAnimationFrame(draw);
+      if (nodes !== graph.nodes || edges !== graph.edges) {
+        ({ nodes, edges } = graph);
+        built = build(id);
+        if (built.source !== source) {
+          source = built.source;
+          if (made) gl.deleteProgram(made);
+          made = program(gl, 'void main() { gl_Position = vec4(vec2(gl_VertexID % 2, gl_VertexID / 2) * 4. - 1., 0., 1.); }', source);
+          gl.useProgram(made);
+          gl.uniform1f(at('height'), canvas.height);
+        }
+        for (const [name, value] of Object.entries(built.uniforms)) gl.uniform1f(at(name), value);
+        if (built.ramp) gl.uniform3fv(at('ramp'), built.ramp.flat().map((v) => v / 255));
+      }
+      gl.uniform1f(at('time'), now / 1000);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);
-  }, [id, w, h]);
-  return <canvas ref={ref} width={w} height={h} />;
+  }, [id]);
+  return <canvas ref={ref} width={w * 2} height={h * 2} />;
 }
 const Card = ({ title, hue, children, wide }: { title: string; hue: string; children: ReactNode; wide?: boolean }) => (
   <section className={`card ${wide ? 'wide' : ''}`} style={{ '--hue': hue } as any}><header>{title}</header>{children}</section>
