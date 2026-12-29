@@ -2,6 +2,7 @@ import { anchorAt, type ConnectionState, type DrawnEdge, edgeClass, edgeLabel, t
 import { type ComponentType, type CSSProperties, memo, type ReactNode, type SVGAttributes, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { isStill, useFlow } from './context';
+import { remember } from './events';
 import { useConnection } from './hooks';
 
 interface LabelProps {
@@ -95,16 +96,16 @@ export const StepEdge = builtin('StepEdge', 'step', (p) => getSmoothStepPath({ .
 export const EdgeView = memo(function EdgeView({ flow, drawn, types }: { flow: Flow; drawn: DrawnEdge; types: EdgeTypes }) {
   const { edge, z, reconnecting, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition } = drawn;
   const { rules } = flow;
-  const Type = types[edge.type ?? 'default'] ?? BezierEdge;
+  const Type = types[rules.type(edge)] ?? BezierEdge;
   const [selectable, focusable, ends] = [rules.selectable(edge), rules.focusable(edge), rules.reconnectable(edge)];
   return (
     <svg style={{ zIndex: z }}>
-      <g className={edgeClass(edge, selectable)} data-id={edge.id} tabIndex={focusable ? 0 : undefined} role={edge.ariaRole ?? (focusable ? 'group' : 'img')}
+      <g className={edgeClass(edge, rules)} data-id={edge.id} data-testid={`rf__edge-${edge.id}`} tabIndex={focusable ? 0 : undefined} role={edge.ariaRole ?? (focusable ? 'group' : 'img')}
         aria-roledescription="edge" aria-label={edgeLabel(edge)} aria-describedby={focusable ? rules.description : undefined}
         // React passes on clicks from labels and toolbars, which are elsewhere in the page.
-        onClick={(ev) => { if (!ev.currentTarget.contains(ev.target as Node)) flow.edgeClick(ev.nativeEvent, edge.id); }} {...edge.domAttributes}>
+        onClick={(ev) => { if (!ev.currentTarget.contains(ev.target as Node)) flow.edgeClick(remember(ev), edge.id); }} {...edge.domAttributes}>
         {!reconnecting && (
-          <Type id={edge.id} type={edge.type} source={edge.source} target={edge.target} sourceHandleId={edge.sourceHandle} targetHandleId={edge.targetHandle} data={edge.data}
+          <Type id={edge.id} type={edge.type && rules.type(edge)} source={edge.source} target={edge.target} sourceHandleId={edge.sourceHandle} targetHandleId={edge.targetHandle} data={edge.data}
             {...{ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, selectable, route: drawn.route }} selected={edge.selected} animated={edge.animated} deletable={edge.deletable ?? true}
             label={edge.label} labelStyle={edge.labelStyle} labelShowBg={edge.labelShowBg} labelBgStyle={edge.labelBgStyle} labelBgPadding={edge.labelBgPadding}
             labelBgBorderRadius={edge.labelBgBorderRadius} style={edge.style} markerStart={drawn.markerStart} markerEnd={drawn.markerEnd} interactionWidth={edge.interactionWidth} pathOptions={edge.pathOptions} />

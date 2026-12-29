@@ -37,6 +37,7 @@ export interface BackgroundOptions {
 /** Draws dots, lines or crosses that move with the diagram. Panning only shifts the finished picture. */
 export function createBackground(flow: Flow, options: BackgroundOptions = {}) {
   const el = document.createElement('div');
+  el.dataset.testid = 'rf__background';
   const root = svg('svg');
   const pattern = svg('pattern');
   const area = svg('rect');
@@ -119,8 +120,8 @@ export interface MiniMapOptions {
 }
 
 /** An overview of the whole diagram. Nodes are painted on a canvas, so that thousands of them cost little. */
-export function createMiniMap(flow: Flow, options: MiniMapOptions = {}) {
-  const el = document.createElement('div');
+export function createMiniMap(flow: Flow, options: MiniMapOptions = {}, host?: HTMLElement) {
+  const el = host ?? document.createElement('div');
   const canvas = document.createElement('canvas');
   const root = svg('svg', 'react-flow__minimap-svg') as SVGSVGElement;
   const title = svg('title');
@@ -207,6 +208,7 @@ export function createMiniMap(flow: Flow, options: MiniMapOptions = {}) {
     o = next;
     const [w, h] = [o.width ?? 200, o.height ?? 150];
     el.className = panelClass(o.position ?? 'bottom-right', 'react-flow__minimap', o.className);
+    el.dataset.testid ??= 'rf__minimap';
     for (const [name, value] of Object.entries({
       'background-color': o.bgColor, 'mask-background-color': o.maskColor, 'mask-stroke-color': o.maskStrokeColor,
       'node-background-color': typeof o.nodeColor === 'string' ? o.nodeColor : undefined,
@@ -228,7 +230,8 @@ export function createMiniMap(flow: Flow, options: MiniMapOptions = {}) {
   };
   let dragged = false;
   root.addEventListener('click', (ev) => {
-    if (dragged) return;
+    // The page hears of no click after a drag.
+    if (dragged) return ev.stopImmediatePropagation();
     const p = at(ev);
     let on: FlowNode | undefined;
     if (o.onNodeClick) flow.eachNode((n, x, y, w, h) => { if (p.x >= x && p.y >= y && p.x <= x + w && p.y <= y + h) on = n; });
@@ -265,7 +268,7 @@ export function createMiniMap(flow: Flow, options: MiniMapOptions = {}) {
 
   update(options);
   const stops = [flow.subscribeViewport(later), flow.subscribeNodes(changed)];
-  return { el, nodesEl, update, destroy: () => { cancelAnimationFrame(raf); for (const stop of stops) stop(); el.remove(); } };
+  return { el, nodesEl, update, destroy: () => { cancelAnimationFrame(raf); for (const stop of stops) stop(); if (host) { canvas.remove(); root.remove(); } else el.remove(); } };
 }
 
 // ── Zoom buttons ──────────────────────────────────────────────────────────────────────────────
@@ -299,6 +302,7 @@ export interface ControlsOptions {
 /** Buttons for zooming, fitting the view and locking the diagram. */
 export function createControls(flow: Flow, o: ControlsOptions = {}) {
   const el = document.createElement('div');
+  el.dataset.testid = 'rf__controls';
   el.className = panelClass(o.position ?? 'bottom-left', 'react-flow__controls', o.orientation ?? 'vertical', o.className);
   const names: (() => void)[] = [() => el.setAttribute('aria-label', flow.labels['controls.ariaLabel'])];
   const button = (name: 'zoomIn' | 'zoomOut' | 'fitView' | 'interactive', run: () => void) => {

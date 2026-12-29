@@ -1,3 +1,5 @@
+import type { OnError } from './errors';
+import type { Motion } from './motion';
 import type { Route } from './route';
 import type { Changeset } from './changes';
 import type { KeyCode } from './keys';
@@ -127,14 +129,15 @@ export interface ConnectionState {
 }
 
 export type NodeChange<N = FlowNode> =
-  | { id: string; type: 'position'; position?: XY; dragging?: boolean }
+  | { id: string; type: 'position'; position?: XY; positionAbsolute?: XY; dragging?: boolean }
   | { id: string; type: 'dimensions'; dimensions?: { width: number; height: number }; resizing?: boolean; setAttributes?: boolean | 'width' | 'height' }
   | ElementChange<N>;
 export type EdgeChange<E = FlowEdge> = ElementChange<E>;
 export type ElementChange<T> =
   | { id: string; type: 'select'; selected: boolean }
   | { id: string; type: 'remove' }
-  | { id: string; type: 'add'; item: T }
+  /** React Flow declares `index` as well, and like here never reads it. */
+  | { id: string; type: 'add'; item: T; index?: number }
   | { id: string; type: 'replace'; item: T }
   | { id: string; type: 'update'; item: Partial<T> }
   | { id: string; type: 'data'; data: any; replace?: boolean };
@@ -142,7 +145,7 @@ export type ElementChange<T> =
 /** A number of pixels, or text such as `20px` or `5%` of the pane. */
 export type PaddingValue = number | `${number}px` | `${number}%`;
 export type Padding = PaddingValue | { x?: PaddingValue; y?: PaddingValue; top?: PaddingValue; right?: PaddingValue; bottom?: PaddingValue; left?: PaddingValue };
-export interface FitViewOptions { /** Defaults to `5%`. */ padding?: Padding; minZoom?: number; maxZoom?: number; duration?: number; nodes?: { id: string }[] }
+export interface FitViewOptions extends Motion { /** Defaults to `5%`. */ padding?: Padding; minZoom?: number; maxZoom?: number; nodes?: { id: string }[]; includeHiddenNodes?: boolean }
 
 /** An edge that the host draws, with where it runs. A new object whenever any of it changes. */
 export interface DrawnEdge {
@@ -307,6 +310,11 @@ export interface FlowOptions {
   /** Set to `false` to draw edges as SVG even where WebGPU works. */
   webgpu?: boolean;
 
+  /**
+   * Told what is wrong with what you pass, such as an edge to a handle that isn't there, once for each problem. Without
+   * it, development builds show a warning.
+   */
+  onError?: OnError;
   onNodesChange?: (changes: Changeset<FlowNode, NodeChange>) => void;
   onEdgesChange?: (changes: Changeset<FlowEdge, EdgeChange>) => void;
   onNodeClick?: NodeEvent;

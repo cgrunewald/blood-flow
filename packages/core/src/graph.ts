@@ -1,6 +1,7 @@
 /** Functions on lists of nodes and edges, and on paths. Names and results are React Flow's. */
+import { MESSAGES, type OnError, warn } from './errors';
 import { bezierPath, type Ends, type PathResult, type Side, smoothStepPath, type SmoothStepParams, straightPath } from './paths';
-import type { Connection, FitViewOptions, FlowEdge, FlowNode, Viewport, XY } from './types';
+import type { Connection, FitViewOptions, FlowEdge, FlowNode, InternalNode, Viewport, XY } from './types';
 import { core } from './wasm';
 
 export const Position = { Left: 'left', Top: 'top', Right: 'right', Bottom: 'bottom' } as const;
@@ -31,22 +32,30 @@ export function getSimpleBezierPath({ sourceX: ax, sourceY: ay, sourcePosition =
   return [`M${ax},${ay} C${sx},${sy} ${tx},${ty} ${bx},${by}`, x, y, Math.abs(x - ax), Math.abs(y - ay)];
 }
 
-const edgeId = (c: Connection | FlowEdge) => `xy-edge__${c.source}${c.sourceHandle || ''}-${c.target}${c.targetHandle || ''}`;
+export type GetEdgeId = (edge: Connection | FlowEdge) => string;
+export interface AddEdgeOptions { /** Makes the id of an edge that has none. */ getEdgeId?: GetEdgeId; onError?: OnError }
+export interface ReconnectEdgeOptions extends AddEdgeOptions { shouldReplaceId?: boolean }
+const edgeId: GetEdgeId = (c) => `xy-edge__${c.source}${c.sourceHandle || ''}-${c.target}${c.targetHandle || ''}`;
 
 /** Adds an edge for a connection, unless the same one exists. */
-export function addEdge<E extends FlowEdge>(connection: Connection | E, edges: E[]): E[] {
+export function addEdge<E extends FlowEdge>(connection: Connection | E, edges: E[], { getEdgeId = edgeId, onError = warn }: AddEdgeOptions = {}): E[] {
   const c = connection as FlowEdge;
-  if (!c.source || !c.target) return edges;
+  if (!c.source || !c.target) { onError('006', MESSAGES['006']()); return edges; }
   const same = (e: FlowEdge) => e.source === c.source && e.target === c.target
     && (e.sourceHandle || null) === (c.sourceHandle || null) && (e.targetHandle || null) === (c.targetHandle || null);
-  return edges.some(same) ? edges : [...edges, { ...c, id: c.id ?? edgeId(c) } as E];
+  if (edges.some(same)) return edges;
+  const edge = { ...c, id: c.id ?? getEdgeId(c) } as E;
+  if (edge.sourceHandle === null) delete edge.sourceHandle;
+  if (edge.targetHandle === null) delete edge.targetHandle;
+  return [...edges, edge];
 }
 
 /** Moves an edge to a new connection. It gets a new id unless `shouldReplaceId` is false. */
-export function reconnectEdge<E extends FlowEdge>(old: E, c: Connection, edges: E[], { shouldReplaceId = true }: { shouldReplaceId?: boolean } = {}): E[] {
-  if (!c.source || !c.target || !edges.some((e) => e.id === old.id)) return edges;
+export function reconnectEdge<E extends FlowEdge>(old: E, c: Connection, edges: E[], { shouldReplaceId = true, getEdgeId = edgeId, onError = warn }: ReconnectEdgeOptions = {}): E[] {
+  if (!c.source || !c.target) { onError('006', MESSAGES['006']()); return edges; }
+  if (!edges.some((e) => e.id === old.id)) { onError('007', MESSAGES['007'](old.id)); return edges; }
   const { source, target, sourceHandle, targetHandle } = c;
-  return [...edges.filter((e) => e.id !== old.id), { ...old, id: shouldReplaceId ? edgeId(c) : old.id, source, target, sourceHandle, targetHandle }];
+  return [...edges.filter((e) => e.id !== old.id), { ...old, id: shouldReplaceId ? getEdgeId(c) : old.id, source, target, sourceHandle, targetHandle }];
 }
 
 export function getOutgoers<N extends FlowNode>(node: { id: string }, nodes: N[], edges: FlowEdge[]): N[] {
@@ -74,9 +83,13 @@ export function boundsOf(rects: Iterable<Rect>): Rect {
 }
 
 /** The box around some nodes. Positions are taken as they are, so give nodes that have no parent, or use the one in `useReactFlow`. */
-export function getNodesBounds(nodes: FlowNode[], { nodeOrigin = [0, 0] as [number, number] } = {}): Rect {
-  return boundsOf(nodes.map((n) => {
+/** The box around some nodes. Give a `nodeLookup` for ids and for nodes inside others: a node alone doesn't know where its parent is. */
+export function getNodesBounds(nodes: (FlowNode | InternalNode | string)[], { nodeOrigin = [0, 0], nodeLookup }: { nodeOrigin?: [number, number]; nodeLookup?: Map<string, InternalNode> } = {}): Rect {
+  return boundsOf(nodes.flatMap((of) => {
+    const n = nodeLookup?.get(typeof of === 'string' ? of : of.id) ?? of;
+    if (typeof n === 'string') return [];
     const size = sizeOf(n);
+    if ('internals' in n) return { ...(n as InternalNode).internals.positionAbsolute, ...size };
     const [ox, oy] = n.origin ?? nodeOrigin;
     return { x: n.position.x - ox * size.width, y: n.position.y - oy * size.height, ...size };
   }));

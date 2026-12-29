@@ -2,12 +2,12 @@
 import type { Flow } from './index';
 import { isRect, type Rect, sizeOf, touches } from './graph';
 import type { Bends, LayoutOptions } from './layout';
+import { deferred, type Motion as Move } from './motion';
 import type { EdgeChange, FitViewOptions, FlowEdge, FlowNode, InternalNode, NodeChange, NodeConnection, Viewport, XY } from './types';
 
 type Payload<T> = T[] | ((items: T[]) => T[]);
 type Patch<T> = Partial<T> | ((item: T) => Partial<T>);
 type Ref = { id: string } | Rect;
-interface Move { duration?: number }
 
 export interface FlowInstance<N extends FlowNode = FlowNode, E extends FlowEdge = FlowEdge> {
   /** The flow behind this, with the rest of blood-flow's own interface. */
@@ -99,7 +99,6 @@ export function createInstance(flow: Flow): FlowInstance {
     const parent = node.parentId ? flow.getRect(node.parentId) : undefined;
     return { x: node.position.x - ox * size.width + (parent?.x ?? 0), y: node.position.y - oy * size.height + (parent?.y ?? 0), ...size };
   };
-  const done = async (move: Promise<void> | void) => { await move; return true; };
   return {
     flow,
     viewportInitialized: true,
@@ -138,19 +137,21 @@ export function createInstance(flow: Flow): FlowInstance {
     layout: (o) => { nodes.flush(); edges.flush(); return flow.layout(o); },
     fitView: async (o) => {
       nodes.flush();
+      const waiting = (flow.fitResolver ??= deferred<boolean>());
       await flow.settled();
-      const ok = flow.fitView(o);
-      await flow.arrived;
+      const ok = flow.fitView(o) && await flow.arrived;
+      if (flow.fitResolver === waiting) flow.fitResolver = null;
+      waiting.resolve(ok);
       return ok;
     },
-    fitBounds: (b, o) => done(flow.fitBounds(b, o)),
-    zoomIn: (o) => done(flow.zoomIn(o)),
-    zoomOut: (o) => done(flow.zoomOut(o)),
-    zoomTo: (z, o) => done(flow.zoomTo(z, o)),
+    fitBounds: (b, o) => flow.fitBounds(b, o),
+    zoomIn: (o) => flow.zoomIn(o),
+    zoomOut: (o) => flow.zoomOut(o),
+    zoomTo: (z, o) => flow.zoomTo(z, o),
     getZoom: () => flow.getViewport().zoom,
     getViewport: () => ({ ...flow.getViewport() }),
-    setViewport: (v, o) => done(flow.setViewport({ ...flow.getViewport(), ...v }, o)),
-    setCenter: (x, y, o) => done(flow.setCenter(x, y, o)),
+    setViewport: (v, o) => flow.setViewport({ ...flow.getViewport(), ...v }, o),
+    setCenter: (x, y, o) => flow.setCenter(x, y, o),
     screenToFlowPosition: (at, o = {}) => {
       const p = flow.screenToFlowPosition(at);
       const [gx, gy] = o.snapGrid ?? flow.options.snapGrid ?? [15, 15];

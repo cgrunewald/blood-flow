@@ -5,20 +5,24 @@ import { useMemo } from 'react';
 
 const q = new URLSearchParams(location.search);
 const blood = q.get('features') === 'bf';
-const { gpu, resizer = {}, only, control, defaults, minimap, background, noExtras, middleware, nodes: patch = {}, edges: edgePatch = {}, ...options } = JSON.parse(q.get('options') ?? '{}');
+const { gpu, resizer = {}, only, control, defaults, minimap, background, noExtras, middleware, look, stop, retype, unstyled, quiet, provider = {}, noNodes, nodes: patch = {}, edges: edgePatch = {}, ...options } = JSON.parse(q.get('options') ?? '{}');
 const lib: any = blood ? bf : rf;
 const { Handle: H, NodeResizer, NodeResizeControl, NodeToolbar, BaseEdge, EdgeLabelRenderer, EdgeToolbar, Background, MiniMap, Controls, ControlButton, Panel, ReactFlowProvider, getBezierPath, reconnectEdge } = lib;
 const Root: any = blood ? bf.BloodFlow : rf.ReactFlow;
-if (blood) await import('@blood-flow/core/style.css');
+if (unstyled) { /* To see what is said about that. */ }
+else if (blood) await import('@blood-flow/core/style.css');
 else await import('@xyflow/react/dist/base.css');
 
 const log: any[] = [];
+const errors = new Set<string>();
+/** What an event looks like to a handler. */
+const seenAs = (name: string, e: any) => log.push([name, e.type, e.currentTarget?.dataset?.id ?? e.currentTarget?.getAttribute?.('class')?.split(' ')[0] ?? null, 'nativeEvent' in e, typeof e.isPropagationStopped, typeof e.persist, typeof e.clientX, 'target' in e]);
 const round = (v: number) => Math.round(v * 1e3) / 1e3;
 const box = (p: any) => ['x', 'y', 'width', 'height'].map((k) => round(p[k]));
 const resize = {
   ...resizer,
-  onResizeStart: (_: any, p: any) => log.push(['resize start', ...box(p)]),
-  onResize: (_: any, p: any) => log.push(['resize', ...box(p), ...p.direction.map((d: number) => d + 0)]),
+  onResizeStart: (e: any, p: any) => { if (look) log.push(['d3', e.type, e.dx, e.dy, round(e.x), round(e.y), e.active, e.identifier, e.sourceEvent.type.slice(-4)]); log.push(['resize start', ...box(p)]); },
+  onResize: (e: any, p: any) => { if (look) log.push(['d3', e.type, e.dx, e.dy, round(e.x), round(e.y), e.active, round(e.subject.x)]); log.push(['resize', ...box(p), ...p.direction.map((d: number) => d + 0)]); },
   onResizeEnd: (_: any, p: any) => log.push(['resize end', ...box(p)]),
 };
 
@@ -54,8 +58,13 @@ const edges0 = [edge('ab', 'a', 'b'), edge('bc', 'b', 'c', { type: 'mine', marke
 
 const name = (x: any) => x?.id ?? null;
 const events = Object.fromEntries([
-  ...['onNodeDoubleClick', 'onNodeMouseEnter', 'onNodeMouseLeave', 'onNodeContextMenu', 'onEdgeDoubleClick', 'onEdgeMouseEnter', 'onEdgeMouseLeave', 'onEdgeContextMenu'].map((k) => [k, (_: any, x: any) => log.push([k, name(x)])]),
-  ...['onPaneClick', 'onPaneContextMenu', 'onPaneMouseEnter', 'onPaneMouseLeave'].map((k) => [k, () => log.push([k])]),
+  ...['onNodeDoubleClick', 'onNodeMouseEnter', 'onNodeMouseLeave', 'onNodeContextMenu', 'onEdgeDoubleClick', 'onEdgeMouseEnter', 'onEdgeMouseLeave', 'onEdgeContextMenu'].map((k) => [k, (e: any, x: any) => { if (look) seenAs(k, e); if (stop) e.stopPropagation(); log.push([k, name(x)]); }]),
+  ...['onPaneClick', 'onPaneContextMenu', 'onPaneMouseEnter', 'onPaneMouseLeave'].map((k) => [k, (e: any) => { if (look) seenAs(k, e); if (stop) e.stopPropagation(); log.push([k]); }]),
+  ...(quiet ? [] : [['onError', (id: string, message: string) => errors.add(`${id} ${message}`)]]),
+  ...(look ? ['onNodeClick', 'onEdgeClick', 'onSelectionStart', 'onSelectionEnd', 'onSelectionContextMenu', ...(options.zoomOnScroll === false ? ['onPaneScroll'] : [])].map((k) => [k, (e: any) => { seenAs(k, e); if (stop) e.stopPropagation(); }]) : []),
+  ...(look ? ['onMoveStart', 'onMoveEnd'].map((k) => [k, (e: any, v: any) => log.push([k, e?.type.replace('pointer', 'mouse') ?? null, Math.round(v.x), Math.round(v.y), round(v.zoom)])]) : []),
+  // React Flow swallows a double click and a turn of the wheel that zoom. Here the page still hears of them.
+  ...(look ? ['onClick', ...(options.zoomOnDoubleClick === false ? ['onDoubleClick'] : []), 'onContextMenu'].map((k) => [k, () => log.push(['root', k])]) : []),
 ]);
 
 const change = (cs: any[]) => (middleware ? cs.map((c) => (c.type === 'position' && c.position ? { ...c, position: { x: c.position.x, y: 100 } } : c)) : cs);
@@ -112,21 +121,26 @@ function Flow() {
     onConnect: (c: any) => { log.push(['connect', c.source, c.target]); if (!defaults) setEdges((es: any) => lib.addEdge(c, es)); },
     onConnectStart: (_: any, p: any) => log.push(['connect start', p.nodeId, p.handleType]),
     onConnectEnd: (_: any, s: any) => log.push(['connect end', s.isValid]),
-    onReconnectStart: (_: any, e: any, type: any) => log.push(['reconnect start', e.id, type]),
+    onReconnectStart: (_: any, e: any, type: any) => { if (look) seenAs('reconnect', _); log.push(['reconnect start', e.id, type]); },
     onReconnect: (e: any, c: any) => { log.push(['reconnect', e.id, c.source, c.target]); setEdges((es: any) => reconnectEdge(e, c, es)); },
     onReconnectEnd: (_: any, e: any, type: any, s: any) => log.push(['reconnect end', e.id, type, s.isValid]),
     onSelectionChange: (s: any) => log.push(['selection', s.nodes.map(name).join(), s.edges.map(name).join()]),
     onInit: (i: any) => log.push(['init', typeof i.fitView, i.getNodes().length]),
   }), []);
-  const data = defaults ? { defaultNodes: nodes0, defaultEdges: edges0 } : { nodes, edges };
+  const data = noNodes ? {} : defaults ? { defaultNodes: nodes0, defaultEdges: edges0 } : { nodes, edges };
   return (
-    <Root {...data} nodeTypes={nodeTypes} edgeTypes={edgeTypes} {...handlers} {...events} autoPanOnConnect={false} {...(blood ? { webgpu: !!gpu } : { proOptions: { hideAttribution: true } })} {...options}>
+    <Root {...data} nodeTypes={retype ? { box: (p: any) => <Box {...p} /> } : nodeTypes} edgeTypes={edgeTypes} {...handlers} {...events} autoPanOnConnect={false} {...(blood ? { webgpu: !!gpu } : { proOptions: { hideAttribution: true } })} {...options}>
       {!noExtras && <><Background {...background} /><Controls><ControlButton title="mine">!</ControlButton></Controls><Panel position="top-right">panel</Panel>
-        <MiniMap {...minimap} onClick={(_: any, p: any) => log.push(['map click', Math.round(p.x), Math.round(p.y)])} onNodeClick={(_: any, n: any) => log.push(['map node', n.id])} /></>}
+        <MiniMap {...minimap} onClick={(e: any, p: any) => { if (look) seenAs('map', e); log.push(['map click', Math.round(p.x), Math.round(p.y)]); }} onNodeClick={(_: any, n: any) => log.push(['map node', n.id])} /></>}
     </Root>
   );
 }
 
+/** The attributes that apps, their stylesheets and their tests may look for. */
+const worn = () => Object.fromEntries(['.react-flow', '.react-flow__viewport', '.react-flow__node', ...(gpu ? [] : ['.react-flow__edge', '.react-flow__edgeupdater']), '.react-flow__handle', '.react-flow__minimap', '.react-flow__controls', '.react-flow__background', '.react-flow__resize-control']
+  .map((css) => [css, [...document.querySelectorAll(css)].map((e) => ['class', 'data-id', 'data-testid', 'data-handleid', 'data-nodeid', 'data-handlepos', 'role', 'tabindex', 'aria-label', 'aria-roledescription']
+    .map((k) => (k === 'class' ? e.getAttribute(k)!.split(/\s+/).filter(Boolean).sort().join(' ') : e.getAttribute(k))).join(' | ')).sort()]));
+Object.assign(window, { errors, worn });
 /** What is on screen, in terms that both libraries share. */
 Object.assign(window, {
   state: () => {
@@ -165,4 +179,5 @@ Object.assign(window, {
     };
   },
 });
-export const App = () => <ReactFlowProvider><Outside /><Flow /></ReactFlowProvider>;
+const given = noNodes ? { [`${noNodes}Nodes`]: nodes0, [`${noNodes}Edges`]: edges0 } : {};
+export const App = () => <ReactFlowProvider {...given} {...provider}><Outside /><Flow /></ReactFlowProvider>;

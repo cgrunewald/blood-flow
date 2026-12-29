@@ -1,5 +1,5 @@
 /** The page of `conformance/server.mjs`: made on a server by `render`, then taken over in a browser by `hydrate`. */
-import { BaseEdge, BloodFlow, Controls, EdgeLabelRenderer, getBezierPath, getRoutedPath, useInternalNode, useNodes, Handle, MiniMap, ready, useNodesState, useReactFlow } from '@blood-flow/react';
+import { BaseEdge, BloodFlow, Controls, EdgeLabelRenderer, getBezierPath, getRoutedPath, useInternalNode, useNodes, Handle, MiniMap, ready, useNodesState, useNodesStore, useOptionsStore, useReactFlow } from '@blood-flow/react';
 import { useState } from 'react';
 
 const starts: string[] = [];
@@ -11,10 +11,11 @@ const Own = (p: any) => <BaseEdge path={p.route ? getRoutedPath('smoothstep', p,
 /** Runs from middle to middle, which it asks the flow for, and has its label outside of the drawing. */
 const Floating = ({ id, source, target }: any) => {
   const [a, b] = [useInternalNode(source), useInternalNode(target)];
+  const least = useOptionsStore((s) => s.minZoom), inStore = useNodesStore((s) => s.nodes.length);
   const count = useNodes().length;
   if (!a || !b) return null;
   const [p, q] = [a, b].map((n) => ({ x: n.internals.positionAbsolute.x + n.measured.width! / 2, y: n.internals.positionAbsolute.y + n.measured.height! / 2 }));
-  return <><BaseEdge path={`M${p.x},${p.y} L${q.x},${q.y}`} /><EdgeLabelRenderer><b className="tag" data-of={id} style={{ position: 'absolute', transform: `translate(-50%, -50%) translate(${(p.x + q.x) / 2}px,${(p.y + q.y) / 2}px)` }}>{count} nodes</b></EdgeLabelRenderer></>;
+  return <><BaseEdge path={`M${p.x},${p.y} L${q.x},${q.y}`} /><EdgeLabelRenderer><b className="tag" data-of={id} data-store={`${inStore} ${least}`} style={{ position: 'absolute', transform: `translate(-50%, -50%) translate(${(p.x + q.x) / 2}px,${(p.y + q.y) / 2}px)` }}>{count} nodes</b></EdgeLabelRenderer></>;
 };
 const nodeTypes = { card: Card }, edgeTypes = { own: Own, floating: Floating };
 const at = (type: 'source' | 'target', width: number, id?: string) => ({ type, id, position: type === 'source' ? 'right' as const : 'left' as const, x: type === 'source' ? width - 2.5 : -2.5, y: 27.5, width: 5, height: 5 });

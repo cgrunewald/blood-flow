@@ -1,7 +1,7 @@
 import { type ConnectionState, type FlowEdge, type FlowInstance, type FlowNode, isTyping, type InternalNode, type KeyCode, Keys, type NodeConnection, type NodeChangeset, type EdgeChangeset, type Selection, type Viewport } from '@blood-flow/core';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { IDLE } from './stores';
-import { none, NOTHING, ORIGIN, useFlow, useHolder, useNodeId } from './context';
+import { none, NOTHING, ORIGIN, useBefore, useFlow, useHolder, useNodeId } from './context';
 
 export const same = (a: unknown, b: unknown): boolean => {
   if (Object.is(a, b)) return true;
@@ -51,11 +51,13 @@ export function useConnection<T>(select?: (connection: ConnectionState | NoConne
 
 export function useNodes<N extends FlowNode = FlowNode>(): N[] {
   const flow = useFlow();
-  return useSyncExternalStore(flow?.subscribeNodes ?? none, () => flow?.getNodes() ?? NOTHING, () => flow?.getNodes() ?? NOTHING) as N[];
+  const { nodes } = useBefore();
+  return useSyncExternalStore(flow?.subscribeNodes ?? none, () => flow?.getNodes() ?? nodes, () => flow?.getNodes() ?? nodes) as N[];
 }
 export function useEdges<E extends FlowEdge = FlowEdge>(): E[] {
   const flow = useFlow();
-  return useSyncExternalStore(flow?.subscribeEdges ?? none, () => flow?.getEdges() ?? NOTHING, () => flow?.getEdges() ?? NOTHING) as E[];
+  const { edges } = useBefore();
+  return useSyncExternalStore(flow?.subscribeEdges ?? none, () => flow?.getEdges() ?? edges, () => flow?.getEdges() ?? edges) as E[];
 }
 export function useNode<N extends FlowNode = FlowNode>(id: string): N | undefined {
   const flow = useFlow();

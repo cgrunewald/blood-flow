@@ -20,7 +20,7 @@ blood-flow draws diagrams of nodes and edges. The core is written in [Blood](htt
 - **Familiar.** Props, node and edge fields and CSS classes use React Flow's names. Trying it on existing code can start with changing the import.
 - **Your components are the nodes.** Any React component works, including forms, lists and nodes with hundreds of elements.
 - **React is optional.** The same core runs in plain JavaScript and in `ui`, Blood's own UI framework.
-- **Checked against the original.** 17 kinds of diagram and 189 interaction sequences run in both libraries with the same input, and the results are equal.
+- **Checked against the original.** 17 kinds of diagram and 210 interaction sequences run in both libraries with the same input, and the results are equal.
 
 ![A cloud diagram with groups inside groups](docs/nested.png)
 
@@ -291,12 +291,15 @@ match s.canvas.on(ev, mut cmds, |ev: bf.view.Event| -> Msg { .Flow { ev } }) {
 
 ### Compared with React Flow
 
-Every function, component, hook and type that React Flow 13.1.0 exports has the same name here, and so do its props and the fields of nodes and edges. `node conformance/names.mjs` compares them. The differences:
+Every function, component, hook and type that React Flow 13.1.0 exports has the same name here, with the same props, parameters and fields. Handlers get the same kinds of events, `onError` the same numbers and messages, and elements carry the same classes and `data-testid`s. `node conformance/names.mjs` compares the names, and the interaction sequences the rest. What is different is meant to be:
 
 - `onInit` and `useReactFlow` give an object with React Flow's methods, plus `flow` for what only blood-flow has.
-- Handlers get the browser's own events, not React's.
-- `<MiniMap>` takes its own options, `className` and `style`, but no other attributes of a `div`.
-- In the options store, the fields that only React Flow's own components use are left out, such as `fitViewQueued`. `onError` is taken but never called.
+- A problem goes to `onError` once, not on every render, and an edge or a child with a mistake is reported right away, not when it is first dragged.
+- Dragging is reported with pointer events, which are mouse events with more in them.
+- `onPaneScroll` and `onDoubleClick` are also called when the wheel or the double click zooms. React Flow keeps those to itself.
+- With `connectionMode="loose"`, a line snaps to the handle under the pointer, also when the handles of a node have no ids.
+- `<MiniMap>` passes attributes such as `id` and `title` on to its element. React Flow accepts them and drops them.
+- With WebGPU, edges have no elements of their own unless they need one, so an edge's event has the pane as its `currentTarget`.
 
 ## How it is tested
 
@@ -307,8 +310,9 @@ React Flow 13.1.0 is the reference. The same page runs once with each library, r
 | **17 kinds of diagram**: fit, drag a node, drag a container, zoom, pan, click an edge, delete a node, delete a container | All equal: node places, sizes and stacking, edge paths, arrowheads, labels, viewport, selection |
 | **Very detailed nodes**, 110 elements each, 12 steps: buttons, typing, lists, drag handles, sections that open, leaving the screen and coming back, tabbing | All equal |
 | **71 interaction sequences**: dragging, selecting, connecting, deleting, touch | All equal, with SVG edges and with WebGPU edges |
-| **118 more** for your own edges, resizing, reconnecting, keys and focus, background, minimap, controls, toolbars, stores and the hooks | All equal, with SVG edges and with WebGPU edges |
-| **Names**: what React Flow exports, its props and its nodes' and edges' fields | All here |
+| **139 more** for your own edges, resizing, reconnecting, keys and focus, background, minimap, controls, toolbars, stores and the hooks | All equal, with SVG edges and with WebGPU edges |
+| **Names**: what React Flow exports, with its props, parameters and fields | All here |
+| **Development warnings**: new node types on every render, a missing stylesheet, and silence in production | As in React Flow |
 | **Server rendering**: what the server sends, and the browser taking over | Same nodes and edges, no blank frame |
 | **48 automatic layouts** on screen: four directions, three edge types, groups, loops and labels | No overlaps, everything inside its group, and no edge crosses a node |
 | **Random geometry**: 40,000 each of curves, straight lines, stepped lines, fits and resizes | All equal |
@@ -407,6 +411,7 @@ node conformance/autolayout.mjs         # automatic layout on screen; --gpu
 node conformance/geometry.mjs           # paths and rectangles against @xyflow/system
 node conformance/vanilla.mjs            # without React
 node conformance/names.mjs              # everything that React Flow exports
+node conformance/warnings.mjs           # what development builds warn about
 node conformance/server.mjs             # rendering on a server, and taking over in the browser
 sh scripts/build-native.sh && node conformance/native.mjs   # the all-Blood app
 

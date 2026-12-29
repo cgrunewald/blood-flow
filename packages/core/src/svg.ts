@@ -32,9 +32,15 @@ export function dress(el: SVGElement, style: Record<string, any> = {}) {
 }
 const PIXELS = new Set(['fontSize', 'letterSpacing', 'wordSpacing']);
 
+const BUILTIN = new Set(['default', 'straight', 'step', 'smoothstep', 'simplebezier']);
+/** The type of an edge, or `default` for one that nobody knows. */
+export const knownType = (e: FlowEdge, o: { ownEdgeTypes?: string[] }) => { const type = e.type ?? 'default'; return BUILTIN.has(type) || o.ownEdgeTypes?.includes(type) ? type : 'default'; };
 /** What the flow's options make of an edge. */
 export interface EdgeRules {
   own(e: FlowEdge): boolean;
+  /** Its type, or `default` for one that nobody knows. */
+  type(e: FlowEdge): string;
+  noPan: string;
   selectable(e: FlowEdge): boolean;
   focusable(e: FlowEdge): boolean;
   reconnectable(e: FlowEdge): boolean | 'source' | 'target';
@@ -42,7 +48,7 @@ export interface EdgeRules {
   description: string;
 }
 export const edgeLabel = (e: FlowEdge) => (e.ariaLabel === null ? undefined : e.ariaLabel || `Edge from ${e.source} to ${e.target}`);
-export const edgeClass = (e: FlowEdge, selectable: boolean) => ['react-flow__edge', `react-flow__edge-${e.type ?? 'default'}`, e.className, e.animated && 'animated', e.selected && 'selected', selectable && 'selectable'].filter(Boolean).join(' ');
+export const edgeClass = (e: FlowEdge, rules: EdgeRules) => ['react-flow__edge', `react-flow__edge-${rules.type(e)}`, rules.noPan, e.className, e.animated && 'animated', e.selected && 'selected', rules.selectable(e) && 'selectable'].filter(Boolean).join(' ');
 /** Where an end can be grabbed: beyond the handle, on the edge's side. */
 export const anchorAt = (at: Ends, end: 'source' | 'target', r: number) => {
   const [x, y, side] = end === 'source' ? [at.sourceX, at.sourceY, at.sourcePosition] : [at.targetX, at.targetY, at.targetPosition];
@@ -53,7 +59,7 @@ export const anchorAt = (at: Ends, end: 'source' | 'target', r: number) => {
 export function edgeAttributes(e: FlowEdge, rules: EdgeRules): Record<string, any> {
   const focusable = rules.focusable(e);
   return {
-    class: edgeClass(e, rules.selectable(e)), 'data-id': e.id, tabindex: focusable ? '0' : undefined, role: e.ariaRole ?? (focusable ? 'group' : 'img'),
+    class: edgeClass(e, rules), 'data-id': e.id, 'data-testid': `rf__edge-${e.id}`, tabindex: focusable ? '0' : undefined, role: e.ariaRole ?? (focusable ? 'group' : 'img'),
     'aria-roledescription': 'edge', 'aria-label': edgeLabel(e), 'aria-describedby': focusable ? rules.description : undefined, ...domAttributes(e.domAttributes),
   };
 }

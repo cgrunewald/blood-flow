@@ -1,0 +1,45 @@
+// What only development builds check: node types that are new each time, a missing stylesheet, and warnings when there is
+// no `onError`. Also that these stay silent in production, and that the minimap passes on its attributes. Usage: node conformance/warnings.mjs
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { launch } from '../bench/browser.mjs';
+import { serve } from '../bench/serve.mjs';
+const root = fileURLToPath(new URL('../bench', import.meta.url));
+const { build } = await import(pathToFileURL(createRequire(join(root, 'package.json')).resolve('vite')));
+const out = await mkdtemp(join(tmpdir(), 'blood-flow-'));
+process.env.NODE_ENV = 'development';
+await build({ root, mode: 'development', logLevel: 'error', build: { outDir: join(out, 'dist'), minify: false } });
+const [dev, live] = await Promise.all([serve(out), serve(root)]);
+const { browser, page } = await launch({ headless: true });
+const said = [];
+page.on('console', (m) => { if (m.type() === 'warning' && m.text().includes('blood-flow')) said.push(m.text()); });
+const show = async (server, options) => {
+  said.length = 0;
+  await page.goto(`${server.url}/?${new URLSearchParams({ features: 'bf', options: JSON.stringify(options) })}`);
+  await page.waitForFunction(() => window.it?.viewportInitialized && window.seen().ready);
+  await page.mouse.click(90, 60);
+  await page.waitForTimeout(200);
+  return { errors: await page.evaluate(() => [...errors].map((e) => e.slice(0, 3)).sort().join()), said: said.join('\n') };
+};
+let bad = 0;
+const check = (what, ok, got) => { if (!ok) { bad++; console.log(`FAIL ${what}: ${JSON.stringify(got)}`); } };
+const is = async (what, server, options, want) => { const got = await show(server, options); check(what, got.errors === want && !got.said, got); };
+await is('nothing wrong', dev, {}, '');
+await is('new node types each time', dev, { retype: true }, '002');
+await is('no stylesheet', dev, { unstyled: true }, '013');
+await is('the same in production', live, { retype: true, unstyled: true }, '');
+await show(live, { minimap: { id: 'map', title: 'Overview', 'data-mine': 1 } });
+const worn = await page.evaluate(() => { const e = document.querySelector('.react-flow__minimap'); return [e.id, e.title, e.dataset.mine, e.querySelectorAll('canvas').length].join(); });
+check('attributes on the minimap', worn === 'map,Overview,1,1', worn);
+const wrong = { quiet: true, edges: { ab: { type: 'what' } } };
+const [there, here] = [await show(dev, wrong), await show(live, wrong)];
+check('a warning during development', there.said.includes('[blood-flow]: Edge type "what" not found'), there);
+check('no warning in production', here.said === '', here);
+await browser.close();
+await Promise.all([dev.close(), live.close()]);
+await rm(out, { recursive: true });
+console.log(bad ? `${bad} wrong` : 'warnings: ok');
+process.exit(bad ? 1 : 0);

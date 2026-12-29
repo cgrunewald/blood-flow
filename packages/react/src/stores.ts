@@ -3,9 +3,9 @@
  * it and stays the same object until something in it changes, so a flow whose stores nobody uses pays nothing.
  */
 import type {
-  ConnectionState, EdgeChange, Extent, Flow, FlowEdge, FlowNode, FlowOptions, HandleType, Interaction, InternalNode, Labels, NodeChange, NodeConnection, Viewport,
+  ConnectionState, EdgeChange, Extent, Flow, FlowEdge, FlowNode, FlowOptions, HandleType, Interaction, InternalNode, Labels, NodeChange, NodeConnection, OnError, Selection, Viewport, ChangeMiddleware, Deferred, Motion as Move,
 } from '@blood-flow/core';
-import { LABELS } from '@blood-flow/core';
+import { LABELS, warn } from '@blood-flow/core';
 import type { Holder } from './context';
 import type { NoConnection } from './hooks';
 import { PubSub } from './pub-sub';
@@ -24,7 +24,6 @@ export interface NodesStore<N extends FlowNode = FlowNode> { nodes: N[]; nodeLoo
 export interface EdgesStore<E extends FlowEdge = FlowEdge> { edges: E[]; edgeLookup: Map<string, E>; connectionLookup: Map<string, Map<string, NodeConnection>> }
 export interface SelectionStore { userSelectionRect: Interaction['userSelectionRect'] }
 
-type Move = { duration?: number };
 export interface ReactFlowActions {
   setNodes(nodes: FlowNode[]): void;
   setEdges(edges: FlowEdge[]): void;
@@ -50,7 +49,10 @@ export interface ReactFlowActions {
 }
 export type ReactFlowState = FlowOptions & typeof DEFAULTS & ReactFlowActions & Pick<Interaction, 'nodesSelectionActive' | 'userSelectionActive' | 'multiSelectionActive'> & {
   rfId: string; domNode: HTMLElement | null; ariaLiveMessage: string; ariaLabelConfig: Labels; hasDefaultNodes: boolean; hasDefaultEdges: boolean;
-  panZoom: PanZoom | null; pubSub: PubSub;
+  panZoom: PanZoom | null; pubSub: PubSub; onError: OnError;
+  fitViewQueued: boolean; fitViewResolver: Deferred<boolean> | null;
+  onViewportChangeStart?: (v: Viewport) => void; onViewportChangeEnd?: (v: Viewport) => void; onSelectionChangeHandlers: ((s: Selection) => void)[];
+  onNodesChangeMiddlewareMap: Map<unknown, ChangeMiddleware<NodeChange>>; onEdgesChangeMiddlewareMap: Map<unknown, ChangeMiddleware<EdgeChange>>;
 };
 export interface PanZoom {
   getViewport(): Viewport;
@@ -67,6 +69,8 @@ export interface ReactFlowStoreApi {
   selectionStore: StoreApi<SelectionStore>;
 }
 
+/** Options without a default that can be set. */
+const OPTIONAL = new Set(['fitViewOptions', 'defaultEdgeOptions', 'isValidConnection']);
 const EVERYWHERE: Extent = [[-Infinity, -Infinity], [Infinity, Infinity]];
 const DEFAULTS = {
   minZoom: 0.5, maxZoom: 2, translateExtent: EVERYWHERE, nodeExtent: EVERYWHERE, nodeOrigin: [0, 0] as [number, number], connectionMode: 'strict' as 'strict' | 'loose',
@@ -119,7 +123,7 @@ export function createStores(holder: Holder): ReactFlowStoreApi {
   const select = <T extends { id: string; selected?: boolean }>(all: T[], ids: Set<string>) =>
     all.filter((x) => !!x.selected !== ids.has(x.id)).map((x) => ({ id: x.id, type: 'select' as const, selected: ids.has(x.id) }));
   const on = <A extends unknown[]>(fn: (flow: Flow, ...a: A) => void) => (...a: A) => { const flow = now(); if (flow) fn(flow, ...a); else void holder.whenReady((f) => fn(f, ...a)); };
-  const move = async (go: (flow: Flow) => Promise<void> | undefined) => { const flow = now(); if (!flow) return false; await go(flow); return true; };
+  const move = async (go: (flow: Flow) => Promise<boolean>) => { const flow = now(); return flow ? go(flow) : false; };
   const emitNodeChanges = on((f, nodes: NodeChange[]) => { if (nodes.length) f.emit({ nodes, edges: [] }); });
   const emitEdgeChanges = on((f, edges: EdgeChange[]) => { if (edges.length) f.emit({ nodes: [], edges }); });
   const unselectNodesAndEdges = on((f, { nodes = f.getNodes(), edges = f.getEdges() }: { nodes?: FlowNode[]; edges?: FlowEdge[] } = {}) => {
@@ -156,6 +160,9 @@ export function createStores(holder: Holder): ReactFlowStoreApi {
     setCenter: (x, y, o) => move((f) => f.setCenter(x, y, o)),
     reset: on((f) => { f.setNodes([]); f.setEdges([]); void f.setViewport({ x: 0, y: 0, zoom: 1 }); f.cancelConnection(); f.cancelClickConnection(); pubSub.reset(); }),
   };
+  /** The listeners that were set as `onViewportChangeStart` and `onViewportChangeEnd`. */
+  const moves: { onStart?: (v: Viewport) => void; onEnd?: (v: Viewport) => void } = {};
+  let follows: Flow | undefined;
   /** What was set that isn't an option of ours. */
   let extra: Record<string, unknown> = {};
   const panZoomOf = (f: Flow): PanZoom => ({
@@ -163,20 +170,38 @@ export function createStores(holder: Holder): ReactFlowStoreApi {
   });
 
   return {
-    optionsStore: store<ReactFlowState>(() => { const i = interaction(); return [now(), now()?.options, i.nodesSelectionActive, i.userSelectionActive, i.multiSelectionActive, extra, now()?.announced]; }, () => {
+    optionsStore: store<ReactFlowState>(() => { const i = interaction(); return [now(), now()?.options, i.nodesSelectionActive, i.userSelectionActive, i.multiSelectionActive, extra, now()?.announced, now()?.fitQueued, now()?.fitResolver, now()?.selectionHandlers, now()?.moveHandler?.('onStart'), now()?.moveHandler?.('onEnd')]; }, () => {
       const [f, i] = [now(), interaction()];
       const given = Object.fromEntries(Object.entries(f?.options ?? {}).filter(([, v]) => v !== undefined));
       return {
-        ...DEFAULTS, ...given, ...actions, pubSub, rfId: f?.container?.id || '1', domNode: f?.container ?? null, panZoom: f && panZoomOf(f), ariaLiveMessage: f?.announced ?? '', ariaLabelConfig: f?.labels ?? LABELS,
+        ...DEFAULTS, onError: warn, ...given,
+        fitViewQueued: f?.fitQueued ?? !!holder.options.fitView, fitViewResolver: f?.fitResolver ?? null, onSelectionChangeHandlers: f?.selectionHandlers ?? [],
+        onViewportChangeStart: f?.moveHandler?.('onStart'), onViewportChangeEnd: f?.moveHandler?.('onEnd'), onNodesChangeMiddlewareMap: f?.nodeMiddleware ?? new Map(), onEdgesChangeMiddlewareMap: f?.edgeMiddleware ?? new Map(),
+        ...actions, pubSub, rfId: f?.container?.id || '1', domNode: f?.container ?? null, panZoom: f && panZoomOf(f), ariaLiveMessage: f?.announced ?? '', ariaLabelConfig: f?.labels ?? LABELS,
         hasDefaultNodes: holder.keeps.nodes, hasDefaultEdges: holder.keeps.edges,
         nodesSelectionActive: i.nodesSelectionActive, userSelectionActive: i.userSelectionActive, multiSelectionActive: i.multiSelectionActive, ...extra,
       } as ReactFlowState;
-    }, (f, fn) => [f.subscribeOptions(fn), f.subscribeInteraction(fn)], (f, { nodesSelectionActive, ariaLiveMessage, ...p }) => {
+    }, (f, fn) => [f.subscribeOptions(fn), f.subscribeInteraction(fn)], (f, { nodesSelectionActive, ariaLiveMessage, fitViewResolver, fitViewQueued, onSelectionChangeHandlers, onNodesChangeMiddlewareMap, onEdgesChangeMiddlewareMap, ...all }) => {
+      const { onViewportChangeStart, onViewportChangeEnd, ...p } = all;
+      if (fitViewResolver !== undefined) f.fitResolver = fitViewResolver;
+      if (onSelectionChangeHandlers) f.selectionHandlers = onSelectionChangeHandlers;
+      for (const [mine, theirs] of [[f.nodeMiddleware, onNodesChangeMiddlewareMap], [f.edgeMiddleware, onEdgesChangeMiddlewareMap]] as [Map<unknown, unknown>, Map<unknown, unknown> | undefined][]) {
+        if (!theirs || theirs === mine) continue;
+        mine.clear();
+        for (const [key, fn] of theirs) mine.set(key, fn);
+      }
+      if ('onViewportChangeStart' in all || 'onViewportChangeEnd' in all) {
+        if ('onViewportChangeStart' in all) moves.onStart = onViewportChangeStart;
+        if ('onViewportChangeEnd' in all) moves.onEnd = onViewportChangeEnd;
+        if (follows !== f) { follows = f; f.subscribeMove(moves); }
+      }
       if (nodesSelectionActive !== undefined) f.showSelection(nodesSelectionActive);
       if (ariaLiveMessage !== undefined) f.announce(ariaLiveMessage);
-      const known = Object.fromEntries(Object.entries(p).filter(([k]) => !(k in actions) && (k in DEFAULTS || k in f.options || /^on[A-Z]/.test(k))));
+      const known = Object.fromEntries(Object.entries(p).filter(([k]) => !(k in actions) && (k in DEFAULTS || k in f.options || OPTIONAL.has(k) || /^on[A-Z]/.test(k))));
       const rest = Object.fromEntries(Object.entries(p).filter(([k]) => !(k in known)));
       if (Object.keys(rest).length) extra = { ...extra, ...rest };
+      // With the options that it was set together with.
+      if (fitViewQueued !== undefined) queueMicrotask(() => { f.fitQueued = fitViewQueued; });
       // Also tells the listeners about `extra`.
       f.override(known);
       if (!Object.keys(known).length && Object.keys(rest).length) f.announce(f.announced);
@@ -192,19 +217,19 @@ export function createStores(holder: Holder): ReactFlowStoreApi {
         if (p.connection) f.showConnection(p.connection.inProgress ? p.connection : null, { inFlow: true });
         if (p.connectionClickStartHandle !== undefined) actions.updateConnectionClickStart(p.connectionClickStartHandle);
       }),
-    nodesStore: store<NodesStore>(() => [now(), now()?.getNodes(), now()?.nodesVersion], () => {
+    nodesStore: store<NodesStore>(() => [now(), now()?.getNodes() ?? holder.nodes, now()?.nodesVersion], () => {
       const f = now();
-      const nodes = f?.getNodes() ?? [];
+      const nodes = f?.getNodes() ?? holder.nodes;
       const state = { nodes, nodesInitialized: f?.nodesInitialized() ?? false } as NodesStore;
-      lazy(state, 'nodeLookup', () => new Map(nodes.map((n) => [n.id, f!.getInternalNode(n.id)!])));
+      lazy(state, 'nodeLookup', () => new Map(nodes.flatMap((n) => { const x = f?.getInternalNode(n.id); return x ? [[n.id, x]] : []; })));
       return lazy(state, 'parentLookup', () => {
         const all = new Map<string, NodeLookup>();
         for (const n of state.nodeLookup.values()) if (n.parentId && state.nodeLookup.has(n.parentId)) (all.get(n.parentId) ?? all.set(n.parentId, new Map()).get(n.parentId)!).set(n.id, n);
         return all;
       });
     }, (f, fn) => [f.subscribeNodes(fn)], (f, { nodes }) => { if (nodes) f.setNodes(nodes); }),
-    edgesStore: store<EdgesStore>(() => [now(), now()?.getEdges()], () => {
-      const edges = now()?.getEdges() ?? [];
+    edgesStore: store<EdgesStore>(() => [now(), now()?.getEdges() ?? holder.edges], () => {
+      const edges = now()?.getEdges() ?? holder.edges;
       const state = { edges } as EdgesStore;
       lazy(state, 'edgeLookup', () => new Map(edges.map((e) => [e.id, e])));
       return lazy(state, 'connectionLookup', () => {

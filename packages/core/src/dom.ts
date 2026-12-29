@@ -25,6 +25,7 @@ export function renderNodes(flow: Flow, render: (el: HTMLElement, node: Mounted)
       const el = known?.el ?? document.createElement('div');
       el.className = nodeClass(flow, item);
       el.dataset.id = node.id;
+      el.dataset.testid = `rf__node-${node.id}`;
       if (known?.item.node !== node && (node.domAttributes || known?.item.node.domAttributes)) setAttributes(el, domAttributes(node.domAttributes));
       if (node.width !== undefined) el.style.width = `${node.width}px`;
       if (node.height !== undefined) el.style.height = `${node.height}px`;
@@ -130,16 +131,17 @@ export function createResizer(flow: Flow, node: HTMLElement, options: Omit<Resiz
   return () => { stop(); for (const { el } of all) el.remove(); };
 }
 
-export function nodeClass(flow: Flow, { node }: Mounted) {
+/** The classes of a node. `type` is another than its own where that is unknown. */
+export function nodeClass(flow: Flow, { node, parent }: Mounted, type = node.type ?? 'default') {
   const draggable = flow.isDraggable(node);
-  return ['react-flow__node', `react-flow__node-${node.type ?? 'default'}`, draggable && 'nopan draggable', node.className,
-    node.selected && 'selected', flow.isSelectable(node) && 'selectable', node.dragging && 'dragging'].filter(Boolean).join(' ');
+  return ['react-flow__node', `react-flow__node-${type}`, draggable && `${flow.options.noPanClassName ?? 'nopan'} draggable`, node.className,
+    node.selected && 'selected', parent && 'parent', flow.isSelectable(node) && 'selectable', node.dragging && 'dragging'].filter(Boolean).join(' ');
 }
 
 /** Creates a handle to put inside a node's element. */
 export function createHandle(o: { type: 'source' | 'target'; position: 'left' | 'top' | 'right' | 'bottom'; id?: string; className?: string }): HTMLElement {
   const el = document.createElement('div');
-  el.className = `react-flow__handle react-flow__handle-${o.position} nodrag nopan ${o.type} connectable connectablestart connectableend ${o.className ?? ''}`;
+  el.className = `react-flow__handle react-flow__handle-${o.position} nodrag nopan ${o.type} connectable connectablestart connectableend connectionindicator ${o.className ?? ''}`;
   el.dataset.handlepos = o.position;
   if (o.id) el.dataset.handleid = o.id;
   return el;

@@ -104,8 +104,22 @@ export class Input {
   readonly interactionListeners = new Set<() => void>();
   private set(p: Partial<Interaction>) {
     if ((Object.keys(p) as (keyof Interaction)[]).every((k) => this.interaction[k] === p[k])) return;
+    const clicked = this.interaction.connectionClickStartHandle;
     this.interaction = { ...this.interaction, ...p };
+    if (clicked !== this.interaction.connectionClickStartHandle) this.indicate();
     for (const fn of this.interactionListeners) fn();
+  }
+  /** Marks the handles where a connection can start or, during one, where it can end. */
+  private indicate() {
+    const [from, click] = [this.connection?.fromHandle, this.interaction.connectionClickStartHandle];
+    const loose = this.flow.options.connectionMode === 'loose';
+    for (const h of this.flow.nodesEl.querySelectorAll<HTMLElement>('.react-flow__handle')) {
+      const [nodeId, id, type] = [h.closest<HTMLElement>('.react-flow__node')?.dataset.id, h.dataset.handleid ?? null, h.classList.contains('source') ? 'source' : 'target'];
+      const is = (x?: { nodeId: string; id?: string | null; type: string } | null) => !!x && x.nodeId === nodeId && (x.id ?? null) === id && (loose || x.type === type);
+      const possible = !from || (loose ? !is(from) : from.type !== type);
+      const on = from || click ? h.classList.contains('connectableend') || (is(click) && click!.type === type) : h.classList.contains('connectablestart');
+      h.classList.toggle('connectionindicator', possible && on && h.classList.contains('connectable'));
+    }
   }
   /** Ends a connection being dragged as if the pointer had been lost. */
   cancelConnection() {
@@ -203,8 +217,15 @@ export class Input {
     g?.[how](ev);
   }
 
+  private ignoring = false;
   /** Swallows the click that the browser sends right after a drag. */
-  private preventClick() {
+  private preventClick(onlyHere = false) {
+    // The page may still hear of it.
+    if (onlyHere) {
+      this.ignoring = true;
+      setTimeout(() => { this.ignoring = false; }, 0);
+      return;
+    }
     const stop = (ev: Event) => { ev.preventDefault(); ev.stopImmediatePropagation(); };
     window.addEventListener('click', stop, { capture: true });
     setTimeout(() => window.removeEventListener('click', stop, { capture: true }), 0);
@@ -560,7 +581,7 @@ export class Input {
       this.stopLoop();
       this.held = undefined;
       if (!started) return;
-      this.preventClick();
+      this.preventClick(true);
       handle?.classList.remove('connectingfrom');
       if (moved) f.liftEdge(undefined, moved.onGpu);
       f.container.classList.remove('connecting');
@@ -627,7 +648,9 @@ export class Input {
   }
 
   private publish(state: ConnectionState | null) {
+    const was = this.connection?.fromHandle;
     this.connection = state;
+    if (was !== state?.fromHandle && (was?.nodeId !== state?.fromHandle?.nodeId || was?.id !== state?.fromHandle?.id || was?.type !== state?.fromHandle?.type)) this.indicate();
     if (state) {
       const { from, to, fromPosition, toPosition } = state;
       this.line.setAttribute('d', edgePath(this.flow.e, this.flow.small, this.flow.options.connectionLineType,
@@ -687,7 +710,7 @@ export class Input {
     const f = this.flow;
     const o = f.options;
     const target = ev.composedPath()[0] as HTMLElement;
-    if (!f.surface.contains(target) || target === this.selectionBox) return;
+    if (this.ignoring || !f.surface.contains(target) || target === this.selectionBox) return;
     const handle = target.closest<HTMLElement>(HANDLE);
     if (handle) this.clickHandle(ev, handle);
     const el = target.closest<HTMLElement>('.react-flow__node');
@@ -837,7 +860,7 @@ export class Input {
     const { x, y, zoom } = f.getViewport();
     const p = this.point(ev);
     const next = Math.min(f.options.maxZoom ?? 2, Math.max(f.options.minZoom ?? 0.5, zoom * (ev.shiftKey ? 0.5 : 2)));
-    f.setViewport({ x: p.x - ((p.x - x) / zoom) * next, y: p.y - ((p.y - y) / zoom) * next, zoom: next }, { duration: 200 });
+    f.setViewport({ x: p.x - ((p.x - x) / zoom) * next, y: p.y - ((p.y - y) / zoom) * next, zoom: next }, { duration: 200 }, ev);
   };
 
   /** What an event happened on. */

@@ -1,5 +1,5 @@
 /** The diagram as a server draws it. It stays on screen until the flow in the browser has drawn it again. */
-import { type FlowEdge, type FlowNode, type FlowOptions, type Flow, type InternalNode, LABELS, type NodeConnection, type StillPicture, stillPicture } from '@blood-flow/core';
+import { knownType, type FlowEdge, type FlowNode, type FlowOptions, type Flow, type InternalNode, LABELS, type NodeConnection, type StillPicture, stillPicture } from '@blood-flow/core';
 import { type ComponentType, type ReactNode, useId } from 'react';
 import { Holder, HolderContext, none } from './context';
 import { EdgeView, type EdgeTypes } from './edges';
@@ -32,7 +32,7 @@ function stillFlow(id: string, { nodes, placed, view, edges }: StillPicture, opt
     getConnection: () => null, getInteraction: () => null, getDrawnEdges: () => [], nodesInitialized: () => true, attach: () => {},
     subscribeNodes: none, subscribeEdges: none, subscribeViewport: none, subscribeConnection: none, subscribeOptions: none, subscribeInteraction: none,
     isDraggable: (n: FlowNode) => n.draggable ?? options.nodesDraggable ?? true, isSelectable: selectable,
-    rules: { own: () => true, selectable, focusable: () => false, reconnectable: () => false, radius: 0, description: '' },
+    rules: { type: (e: FlowEdge) => knownType(e, options), noPan: options.noPanClassName ?? 'nopan', own: () => true, selectable, focusable: () => false, reconnectable: () => false, radius: 0, description: '' },
   } as unknown as Flow;
 }
 
@@ -45,7 +45,7 @@ function Picture({ id, nodes, edges, options, edgeTypes, Node }: StillProps & { 
   holder.flow = flow;
   return (
     <HolderContext value={{ holder, inside: true }}>
-      <div className="react-flow__viewport" style={{ transform: `translate(${x}px,${y}px) scale(${zoom})` }}>
+      <div className="react-flow__viewport xyflow__viewport react-flow__container" style={{ transform: `translate(${x}px,${y}px) scale(${zoom})` }}>
         <div className="react-flow__edges" dangerouslySetInnerHTML={{ __html: html }} />
         <div className="react-flow__edges">{own.map((d) => <EdgeView key={d.edge.id} flow={flow} drawn={d} types={edgeTypes ?? {}} />)}</div>
         <div className="react-flow__nodes">{placed.map((item) => <Node key={item.node.id} flow={flow} item={item} />)}</div>

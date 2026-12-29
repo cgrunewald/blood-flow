@@ -6,12 +6,16 @@ import { Input, type ResizeOptions } from './input';
 import { type Piece, pieceDistance, type Place, type Route, routePieces, routesOf } from './route';
 import { arrange, type Bends, type LayoutOptions } from './layout';
 import type { Ends } from './paths';
-import { dress, MARKER_COLOR, SIDES, SvgEdges, svg } from './svg';
+import { DEVELOPMENT, type ErrorId, MESSAGES, warn } from './errors';
+import { between, cubic, type Deferred, type Motion } from './motion';
+import { dress, knownType, MARKER_COLOR, SIDES, SvgEdges, svg } from './svg';
 import { type ChangeMiddleware, type Interaction, type Labels, LABELS } from './types';
 import type { ConnectionState, DrawnEdge, EdgeChange, EdgeMarker, FitViewOptions, FlowEdge, FlowNode, FlowOptions, InternalNode, NodeChange, NodeConnection, NodeHandle, Selection, Viewport, XY } from './types';
 import { type Exports, loadCore, Scratch } from './wasm';
 
 export * from './changes';
+export { DEVELOPMENT, MESSAGES, type OnError, warn } from './errors';
+export type { Deferred, Motion } from './motion';
 export * from './types';
 export type { Ends, PathResult, Side, SmoothStepParams } from './paths';
 export { createHandle, createResizer, RESIZE_CORNERS, RESIZE_LINES, nodeClass, renderEdges, renderNodes } from './dom';
@@ -23,7 +27,7 @@ export type { Bends, LayoutDirection, LayoutOptions } from './layout';
 export type { ResizeOptions, ResizeParams } from './input';
 export { type Place, type Route, routePath as getRoutedPath } from './route';
 export { stillPicture, type StillPicture } from './still';
-export { anchorAt, edgeClass, edgeLabel } from './svg';
+export { anchorAt, edgeClass, edgeLabel, knownType } from './svg';
 
 /** Nodes this many pixels outside the pane stay mounted, so short pans change no DOM. */
 const MOUNT_MARGIN = 200;
@@ -46,7 +50,7 @@ const OWN_KIND = 4;
 const GPU_STYLES = new Set(['stroke', 'strokeWidth']);
 
 /** A mounted node with its place in the flow. A new object whenever any of it changes. */
-export interface Mounted { node: FlowNode; x: number; y: number; z: number; width: number; height: number }
+export interface Mounted { /** Whether other nodes are inside it. */ parent: boolean; node: FlowNode; x: number; y: number; z: number; width: number; height: number }
 
 const wasmUrl = new URL('../core.wasm', import.meta.url);
 /** Starts loading the core early, so that the first flow appears sooner. */
@@ -101,7 +105,7 @@ export class Flow {
   private spoken = document.createElement('div');
   /** `undefined` until WebGPU has either started or failed. */
   private gpu?: EdgeRenderer | null;
-  private svgEdges = new SvgEdges(this.edgeRules());
+  /** @internal */ readonly svgEdges = new SvgEdges(this.edgeRules());
   /** Take the focus when it arrives by the Tab key while edges are on the GPU, where it can't go. */
   private gates = [document.createElement('i'), document.createElement('i')];
   /** Every edge is SVG, because the keyboard is among them. */
@@ -169,8 +173,8 @@ export class Flow {
   /** Frames left to wait for the host to apply changes. */
   private awaiting = 0;
   private waiters: { frames: number; done: () => void }[] = [];
-  private animated: Promise<void> = Promise.resolve();
-  private stopped?: () => void;
+  private animated: Promise<boolean> = Promise.resolve(true);
+  private stopped?: (arrived?: boolean) => void;
   private abort = new AbortController();
   private paneObserver: ResizeObserver;
   private nodeObserver: ResizeObserver;
@@ -200,7 +204,7 @@ export class Flow {
     container.classList.add('react-flow');
     this.surface.className = 'react-flow__renderer';
     this.pane.className = 'react-flow__pane';
-    this.viewportEl.className = 'react-flow__viewport';
+    this.viewportEl.className = 'react-flow__viewport xyflow__viewport react-flow__container';
     this.nodesEl.className = 'react-flow__nodes';
     this.portalEl.className = 'react-flow__viewport-portal';
     this.ownEdgesEl.className = 'react-flow__edges';
@@ -228,6 +232,8 @@ export class Flow {
     this.height = container.clientHeight || options.height || 0;
     this.nodeObserver = new ResizeObserver((entries) => this.measure(entries.map((x) => x.target as HTMLElement)));
     this.paneObserver = new ResizeObserver(() => {
+      if (container.clientWidth && container.clientHeight) this.forgive('004');
+      else if (container.checkVisibility()) this.report('004');
       this.width = container.clientWidth || this.options.width || 0;
       this.height = container.clientHeight || this.options.height || 0;
       this.invalidate();
@@ -360,7 +366,9 @@ export class Flow {
     const flow = this;
     const o = () => flow.options;
     return {
-      own: (e: FlowEdge) => !!o().ownEdgeTypes?.includes(e.type ?? 'default'),
+      own: (e: FlowEdge) => !!o().ownEdgeTypes?.includes(knownType(e, o())),
+      type: (e: FlowEdge) => knownType(e, o()),
+      get noPan() { return o().noPanClassName ?? 'nopan'; },
       selectable: (e: FlowEdge) => e.selectable ?? o().elementsSelectable ?? true,
       focusable: (e: FlowEdge) => !o().disableKeyboardA11y && (e.focusable ?? o().edgesFocusable ?? true),
       reconnectable: (e: FlowEdge) => (o().onReconnect ? e.reconnectable ?? o().edgesReconnectable ?? true : false),
@@ -435,6 +443,7 @@ export class Flow {
     const origin = n.origin ?? this.options.nodeOrigin;
     const parent = n.parentId === undefined ? undefined : this.slots.get(n.parentId);
     const box = Array.isArray(n.extent) ? n.extent : undefined;
+    if (n.extent === 'parent' && parent === undefined && !n.expandParent) this.report('005');
     row[o] = n.position.x;
     row[o + 1] = n.position.y;
     row[o + 2] = n.measured?.width ?? n.width ?? size?.width ?? n.initialWidth ?? 0;
@@ -483,6 +492,7 @@ export class Flow {
       rows[o] = slot;
       this.writeRow(rows, o + 1, n);
       const was = prev[slot];
+      if (was.parentId !== n.parentId) { this.readParents(); remount = true; }
       if (was.hidden !== n.hidden || was.parentId !== n.parentId || was.width !== n.width || was.height !== n.height) this.layoutDue = true;
       if (was.type !== n.type || was.sourcePosition !== n.sourcePosition || was.targetPosition !== n.targetPosition) this.remeasure.add(n.id);
       if (prev[slot].hidden !== n.hidden) {
@@ -501,7 +511,10 @@ export class Flow {
     this.invalidate();
   }
 
+  private parents = new Set<string>();
+  private readParents() { this.parents.clear(); for (const n of this.nodes) if (n.parentId) this.parents.add(n.parentId); }
   private replaceNodes(next: FlowNode[]) {
+    this.readParents();
     this.stepsChanged(next);
     const before = this.slots;
     this.slots = new Map(next.map((n, i) => [n.id, i]));
@@ -648,6 +661,7 @@ export class Flow {
       this.readAt.set(id, size);
       const list = this.readHandles(el);
       this.handles.set(id, this.describeHandles(id, list));
+      this.checkSoon();
       const rows = this.small.f64(Math.max(1, list.length * 7));
       list.forEach((h, k) => rows.set(h, k * 7));
       if (this.e.bf_measure(this.h, slot, width, height, this.small.ptr, list.length * 7)) this.edgesAt(slot);
@@ -754,12 +768,13 @@ export class Flow {
       const [x, y, z] = [this.place[o], this.place[o + 1], this.place[o + 2]];
       const width = node.measured?.width ?? node.width ?? this.measured.get(node.id)?.width ?? 0;
       const height = node.measured?.height ?? node.height ?? this.measured.get(node.id)?.height ?? 0;
-      if (was && was.node === node && was.x === x && was.y === y && was.z === z && was.width === width && was.height === height) {
+      const parent = this.parents.has(node.id);
+      if (was && was.node === node && was.parent === parent && was.x === x && was.y === y && was.z === z && was.width === width && was.height === height) {
         if (was !== this.mounted[i]) same = false;
         return was;
       }
       same = false;
-      return { node, x, y, z, width, height };
+      return { node, parent, x, y, z, width, height };
     });
     this.mountedSlots = slots;
     this.renew = false;
@@ -805,6 +820,8 @@ export class Flow {
       const own = this.rules.own(e);
       const kind = own ? OWN_KIND : KINDS[e.type ?? 'default'] ?? 0;
       const s = e.style;
+      if (e.type && this.rules.type(e) !== e.type) this.report('011', e.type);
+      for (const m of [e.markerStart, e.markerEnd]) if (typeof m === 'object' && m && m.type !== 'arrow' && m.type !== 'arrowclosed') this.report('009', m.type);
       const [start, end] = [headBits(e.markerStart, s?.stroke), headBits(e.markerEnd, s?.stroke)];
       const mixed = start && end && (start ^ end) & OWN_COLOR;
       const head = start < 0 || end < 0 || mixed ? 0 : ((start & 3) << 12) | ((end & 3) << 14) | ((start | end) & OWN_COLOR);
@@ -824,6 +841,7 @@ export class Flow {
       rows[o + 8] = (e.zIndex ?? 0) + Z_BIAS;
     });
     this.e.bf_set_edges(this.h, this.scratch.ptr, rows.length);
+    this.checkSoon();
     this.gpuHeads = heads !== 0;
     this.staleEdges = 'all';
     this.svgStale = true;
@@ -1062,8 +1080,14 @@ export class Flow {
   subscribeSelection = (fn: (s: Selection) => void) => {
     this.selectionKey = undefined;
     this.selectionMayHaveChanged();
-    return subscribe(this.selectionListeners, fn);
+    const stop = subscribe(this.selectionListeners, fn);
+    this.selectionHandlerList = undefined;
+    return () => { stop(); this.selectionHandlerList = undefined; };
   };
+  private selectionHandlerList?: ((s: Selection) => void)[];
+  /** @internal Everything that `subscribeSelection` was given. The same array until that changes. */
+  get selectionHandlers() { return (this.selectionHandlerList ??= [...this.selectionListeners]); }
+  set selectionHandlers(all) { this.selectionListeners = new Set(all); this.selectionHandlerList = undefined; this.selectionMayHaveChanged(); }
   getSelection = (): Selection => ({ nodes: this.nodes.filter((n) => n.selected), edges: this.edges.filter((e) => e.selected) });
   /** Looks after the current task, when nodes and edges have both been updated. */
   private selectionMayHaveChanged() {
@@ -1133,7 +1157,7 @@ export class Flow {
       await new Promise<void>((done) => {
         const step = (now: number) => {
           const t = Math.min(1, Math.max(0, (now - start) / duration));
-          const k = ease(t);
+          const k = cubic(t);
           if (this.destroyed) return done();
           this.emit({ nodes: moves.map((c) => { const a = from.get(c.id)!, b = c.position!; return { ...c, position: t === 1 ? b : { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k } }; }), edges: [] });
           if (t < 1) requestAnimationFrame(step); else done();
@@ -1200,28 +1224,25 @@ export class Flow {
     return () => void this.viewListeners.delete(fn);
   };
 
-  /** Resolves when the view has arrived, or something else took over. */
-  setViewport(v: Viewport, { duration = 0 }: { duration?: number } = {}): Promise<void> {
+  /** Resolves when the view has arrived, or with false when something else took over. */
+  setViewport(v: Viewport, { duration = 0, ease = cubic, interpolate }: Motion = {}, by: Event | null = null): Promise<boolean> {
     this.stopAnimation();
-    this.reportMove('Start', null);
+    // Like in React Flow, only what the user starts has a start.
+    if (by) this.reportMove('Start', by);
     if (duration <= 0) {
-      this.jump(v);
-      this.reportMove('End', null);
-      return (this.animated = Promise.resolve());
+      this.jump(v, by);
+      this.reportMove('End', by);
+      return (this.animated = Promise.resolve(true));
     }
-    const from = this.view;
+    const path = between(this.view, v, this.width || 1, this.height || 1, interpolate);
     const start = performance.now();
     return (this.animated = new Promise((done) => {
-      this.stopped = () => { this.stopped = undefined; this.reportMove('End', null); done(); };
+      this.stopped = (arrived = false) => { this.stopped = undefined; this.reportMove('End', by); done(arrived); };
       const step = (now: number) => {
         const t = Math.min(1, Math.max(0, (now - start) / duration));
-        const k = ease(t);
-        const zoom = from.zoom * (v.zoom / from.zoom) ** k;
-        // Follow the point that stays put between both views, so that zooming doesn't swing sideways.
-        const p = v.zoom === from.zoom ? k : (zoom - from.zoom) / (v.zoom - from.zoom);
-        this.jump(t === 1 ? v : { x: from.x + (v.x - from.x) * p, y: from.y + (v.y - from.y) * p, zoom });
+        this.jump(t === 1 ? v : path(ease(t)), by);
         if (t < 1) this.animation = requestAnimationFrame(step);
-        else this.stopped?.();
+        else this.stopped?.(true);
       };
       this.animation = requestAnimationFrame(step);
     }));
@@ -1231,14 +1252,15 @@ export class Flow {
 
   /** Calls the listeners when the view starts to move, moves and stops. */
   subscribeMove = (l: MoveListener) => subscribe(this.moveListeners, l);
+  /** @internal */ moveHandler(when: 'onStart' | 'onEnd') { return [...this.moveListeners].findLast((l) => l[when])?.[when]; }
   /** @internal */ reportMove(when: '' | 'Start' | 'End', ev: Event | null) {
     this.options[`onMove${when}`]?.(ev, this.wanted);
     for (const l of this.moveListeners) (when === 'Start' ? l.onStart : when === 'End' ? l.onEnd : l.onChange)?.(this.wanted);
   }
 
-  private jump(v: Viewport) {
+  private jump(v: Viewport, by: Event | null) {
     this.e.bf_set_view(this.h, v.x, v.y, v.zoom, this.width, this.height);
-    if (this.viewChanged()) this.reportMove('', null);
+    if (this.viewChanged()) this.reportMove('', by);
   }
 
   private show(v: Viewport) {
@@ -1263,23 +1285,59 @@ export class Flow {
     return true;
   }
 
+  /** @internal What waits for the next `fitView`. */ fitResolver: Deferred<boolean> | null = null;
+  /** Whether the diagram is fitted into the view as soon as it can be. */
+  get fitQueued() { return this.fitPending; }
+  set fitQueued(on: boolean) { this.fitPending = on; if (on) this.invalidate(); }
+
+  // ── Errors ──────────────────────────────────────────────────────────────────────────────────
+
+  private reported = new Set<string>();
+  /** @internal Tells `onError`, or the console during development, about a problem. The same one only once. */
+  report<K extends ErrorId>(id: K, ...about: Parameters<(typeof MESSAGES)[K]>) {
+    const message = (MESSAGES[id] as (...a: unknown[]) => string)(...about);
+    if (this.reported.has(id + message)) return;
+    this.reported.add(id + message);
+    (this.options.onError ?? warn)(id, message);
+  }
+  /** @internal Lets a problem that comes and goes be reported again. */
+  forgive(id: ErrorId) { for (const key of this.reported) if (key.startsWith(id)) this.reported.delete(key); }
+  private checking?: ReturnType<typeof setTimeout>;
+  /** Looks for edges to handles that aren't there, once things have settled and only if anyone would hear of it. */
+  private checkSoon() {
+    if (!this.options.onError && !DEVELOPMENT) return;
+    clearTimeout(this.checking);
+    this.checking = setTimeout(() => {
+      if (this.destroyed) return;
+      const loose = this.options.connectionMode === 'loose';
+      const has = (all: NodeHandle[] | null | undefined, id?: string | null) => !!all && (id ? all.some((h) => h.id === id) : all.length > 0);
+      for (const e of this.live) {
+        const [from, to] = [this.handles.get(e.source), this.handles.get(e.target)];
+        if (!from || !to || e.hidden) continue;
+        const start = has(from.source, e.sourceHandle);
+        if (start && (has(to.target, e.targetHandle) || (loose && has(to.source, e.targetHandle)))) continue;
+        this.report('008', start ? 'target' : 'source', (start ? e.targetHandle : e.sourceHandle) ?? null, e.id);
+      }
+    }, 30);
+  }
+
   /** @internal Stops a running viewport animation, because the user took over. */
   stopAnimation() { cancelAnimationFrame(this.animation); this.stopped?.(); }
 
-  zoomTo(zoom: number, options?: { duration?: number }): Promise<void> {
+  zoomTo(zoom: number, options?: Motion): Promise<boolean> {
     const { x, y, zoom: z } = this.view;
     const next = Math.min(this.options.maxZoom ?? 2, Math.max(this.options.minZoom ?? 0.5, zoom));
     const [cx, cy] = [this.width / 2, this.height / 2];
     return this.setViewport({ x: cx - ((cx - x) / z) * next, y: cy - ((cy - y) / z) * next, zoom: next }, options);
   }
-  zoomIn(options?: { duration?: number }) { return this.zoomTo(this.view.zoom * 1.2, options); }
-  zoomOut(options?: { duration?: number }) { return this.zoomTo(this.view.zoom / 1.2, options); }
-  setCenter(x: number, y: number, { zoom = this.options.maxZoom ?? 2, duration }: { zoom?: number; duration?: number } = {}) {
-    return this.setViewport({ x: this.width / 2 - x * zoom, y: this.height / 2 - y * zoom, zoom }, { duration });
+  zoomIn(options?: Motion) { return this.zoomTo(this.view.zoom * 1.2, options); }
+  zoomOut(options?: Motion) { return this.zoomTo(this.view.zoom / 1.2, options); }
+  setCenter(x: number, y: number, { zoom = this.options.maxZoom ?? 2, ...how }: Motion & { zoom?: number } = {}) {
+    return this.setViewport({ x: this.width / 2 - x * zoom, y: this.height / 2 - y * zoom, zoom }, how);
   }
 
   /** Shows a box, given in flow coordinates. */
-  fitBounds(b: Rect, o: { padding?: FitViewOptions['padding']; duration?: number } = {}): Promise<void> {
+  fitBounds(b: Rect, o: Motion & { padding?: FitViewOptions['padding'] } = {}): Promise<boolean> {
     return this.setViewport(getViewportForBounds(b, this.width, this.height, this.options.minZoom ?? 0.5, this.options.maxZoom ?? 2, o.padding), o);
   }
 
@@ -1287,11 +1345,19 @@ export class Flow {
   fitView(o: FitViewOptions = {}): boolean {
     const slots = o.nodes ? o.nodes.map((n) => this.slots.get(n.id)).filter((s) => s !== undefined) : this.nodes.map((_, i) => i);
     if (!slots.length || !this.width || !this.height) return false;
-    this.scratch.u32(slots.length).set(slots);
-    this.small.reserve(32);
-    if (this.e.bf_bounds(this.h, this.scratch.ptr, slots.length, this.small.ptr, 4)) return false;
-    const [x, y, w, h] = this.small.f64(4);
-    const view = getViewportForBounds({ x, y, width: w, height: h }, this.width, this.height, o.minZoom ?? this.options.minZoom ?? 0.5, o.maxZoom ?? this.options.maxZoom ?? 2, o.padding);
+    let around: Rect;
+    if (o.includeHiddenNodes) {
+      const rects = slots.map((i) => this.getRect(this.nodes[i].id)).filter((r) => r && r.width > 0 && r.height > 0) as Rect[];
+      if (!rects.length) return false;
+      around = boundsOf(rects);
+    } else {
+      this.scratch.u32(slots.length).set(slots);
+      this.small.reserve(32);
+      if (this.e.bf_bounds(this.h, this.scratch.ptr, slots.length, this.small.ptr, 4)) return false;
+      const [x, y, width, height] = this.small.f64(4);
+      around = { x, y, width, height };
+    }
+    const view = getViewportForBounds(around, this.width, this.height, o.minZoom ?? this.options.minZoom ?? 0.5, o.maxZoom ?? this.options.maxZoom ?? 2, o.padding);
     void this.setViewport(view, o);
     return true;
   }
@@ -1329,6 +1395,8 @@ export class Flow {
     const arranged = !this.options.autoLayout || (this.laidOut && !this.awaiting);
     if (this.fitPending && arranged && this.fitView(this.options.fitViewOptions)) {
       this.fitPending = false;
+      const waiting = this.fitResolver;
+      if (waiting) void this.arrived.then((ok) => { waiting.resolve(ok); if (this.fitResolver === waiting) this.fitResolver = null; });
       cancelAnimationFrame(this.raf);
       this.raf = 0;
     }
@@ -1434,8 +1502,6 @@ function groupSteps(nodes: FlowNode[]): Map<string, number> {
 
 export interface MoveListener { onStart?: (v: Viewport) => void; onChange?: (v: Viewport) => void; onEnd?: (v: Viewport) => void }
 function subscribe<T>(set: Set<T>, item: T) { set.add(item); return () => void set.delete(item); }
-const ease = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2);
-
 let probe: CanvasRenderingContext2D | undefined;
 const cache = new Map<string, number>();
 

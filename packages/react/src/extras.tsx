@@ -1,9 +1,10 @@
 import {
   type Align, type BackgroundOptions, boundsOf, controlLabel, createBackground, createMiniMap, type Flow, type FlowNode, getEdgeToolbarTransform, getNodeToolbarTransform, ICONS, isInteractive,
-  type ControlsOptions, type MiniMapOptions, panelClass, type PanelPosition, RESIZE_CORNERS, RESIZE_LINES, type ResizeControlVariant, type ResizeOptions, setInteractive, type Side,
+  type ControlsOptions, type MiniMapOptions, panelClass, type PanelPosition, RESIZE_CORNERS, RESIZE_LINES, type ResizeControlVariant, type ResizeOptions, setInteractive, type Side, type XY,
 } from '@blood-flow/core';
-import { type ButtonHTMLAttributes, type ComponentType, type CSSProperties, type HTMLAttributes, memo, type MouseEvent, type ReactNode, type Ref, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { type ButtonHTMLAttributes, type ComponentType, type CSSProperties, type HTMLAttributes, memo, type MouseEvent, type ReactNode, type Ref, type RefObject, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { asReact, createDragEvents, type ResizeDragEvent } from './events';
 import { NodeContext, useFlow, isStill } from './context';
 import { EdgeLabelRenderer } from './edges';
 import { useEdge, useInternalNodes, useNodes, useReactFlow, useViewport } from './hooks';
@@ -13,18 +14,18 @@ export interface PanelProps extends HTMLAttributes<HTMLDivElement> { position?: 
 export function Panel({ position, className, ...rest }: PanelProps) { return <div className={panelClass(position, className)} {...rest} />; }
 
 /** Keeps a part of the core in the page for as long as the component is there. */
-function useExtra<O, T extends { el: HTMLElement; update(o: O): void; destroy(): void }>(create: (flow: Flow, o: O) => T, options: O, style?: CSSProperties): T | null {
+function useExtra<O, T extends { el: HTMLElement; update(o: O): void; destroy(): void }>(create: (flow: Flow, o: O, el?: HTMLElement) => T, options: O, style?: CSSProperties, host?: RefObject<HTMLElement | null>): T | null {
   const flow = useFlow();
   const [made, setMade] = useState<T | null>(null);
   const latest = useRef(options);
   latest.current = options;
   useLayoutEffect(() => {
     if (!flow) return;
-    const x = create(flow, latest.current);
-    flow.container.append(x.el);
+    const x = create(flow, latest.current, host?.current ?? undefined);
+    if (!host) flow.container.append(x.el);
     setMade(x);
     return () => { x.destroy(); setMade(null); };
-  }, [flow, create]);
+  }, [flow, create, host]);
   const applied = useRef<{ made: T; key: O; style?: CSSProperties } | null>(null);
   useLayoutEffect(() => {
     if (!made) return;
@@ -49,26 +50,42 @@ export const Background = memo(function Background({ style, ...options }: Backgr
 });
 
 export interface MiniMapNodeProps { id: string; x: number; y: number; width: number; height: number; color?: string; strokeColor?: string; strokeWidth?: number; className: string; borderRadius: number; shapeRendering: string; selected: boolean; style?: CSSProperties; onClick?: (event: MouseEvent, id: string) => void }
-export interface MiniMapProps extends Omit<MiniMapOptions, 'ownNodes'> { style?: CSSProperties; nodeComponent?: ComponentType<MiniMapNodeProps> }
+export interface MiniMapProps extends Omit<MiniMapOptions, 'ownNodes' | 'onClick' | 'onNodeClick'>, Omit<HTMLAttributes<HTMLDivElement>, 'onClick'> {
+  nodeComponent?: ComponentType<MiniMapNodeProps>;
+  onClick?: (event: MouseEvent, at: XY) => void;
+  onNodeClick?: (event: MouseEvent, node: FlowNode) => void;
+}
+const MAP_OPTIONS = new Set(['position', 'width', 'height', 'className', 'nodeColor', 'nodeStrokeColor', 'nodeClassName', 'nodeBorderRadius', 'nodeStrokeWidth', 'bgColor', 'maskColor', 'maskStrokeColor', 'maskStrokeWidth',
+  'offsetScale', 'pannable', 'zoomable', 'inversePan', 'zoomStep', 'ariaLabel']);
 const pixels = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' && /^[\d.]+(px)?$/.test(v) ? parseFloat(v) : undefined);
-export const MiniMap = memo(function MiniMap({ style, nodeComponent, ...options }: MiniMapProps) {
-  const o = { ...options, width: options.width ?? pixels(style?.width), height: options.height ?? pixels(style?.height), ownNodes: !!nodeComponent };
-  const map = useExtra(createMiniMap, o, style);
-  return map && nodeComponent ? createPortal(<OwnMiniMapNodes Node={nodeComponent} o={o} />, map.nodesEl) : null;
+export const MiniMap = memo(function MiniMap({ style, nodeComponent, onClick, onNodeClick, children, ...given }: MiniMapProps) {
+  const flow = useFlow();
+  const el = useRef<HTMLDivElement>(null);
+  const options = Object.fromEntries(Object.entries(given).filter(([k]) => MAP_OPTIONS.has(k))) as MiniMapOptions;
+  const rest = Object.fromEntries(Object.entries(given).filter(([k]) => !MAP_OPTIONS.has(k)));
+  const svg = () => el.current?.querySelector('.react-flow__minimap-svg') ?? null;
+  const o: MiniMapOptions = { ...options, onClick: onClick && ((ev, at) => onClick(asReact(ev, svg), at)), onNodeClick: onNodeClick && ((ev, n) => onNodeClick(asReact(ev, svg), n)), width: options.width ?? pixels(style?.width), height: options.height ?? pixels(style?.height), ownNodes: !!nodeComponent };
+  const map = useExtra(createMiniMap, o, undefined, el);
+  return flow && !isStill(flow) && (
+    <div data-testid="rf__minimap" {...rest} ref={el} className={panelClass(o.position ?? 'bottom-right', 'react-flow__minimap', o.className)} style={style}>
+      {map && nodeComponent && createPortal(<OwnMiniMapNodes Node={nodeComponent} o={o} onNodeClick={onNodeClick} />, map.nodesEl)}
+      {children}
+    </div>
+  );
 });
 /** The node that a minimap would show, to build your own `nodeComponent` on. */
 export const MiniMapNode = memo(function MiniMapNode({ id, x, y, width, height, style, color, strokeColor, strokeWidth, className, borderRadius, shapeRendering, selected, onClick }: MiniMapNodeProps) {
   return <rect className={['react-flow__minimap-node', selected && 'selected', className].filter(Boolean).join(' ')} {...{ x, y, width, height, shapeRendering }} rx={borderRadius} ry={borderRadius}
     style={{ fill: color || (style?.background as string) || style?.backgroundColor, stroke: strokeColor, strokeWidth }} onClick={onClick && ((ev) => onClick(ev, id))} />;
 });
-function OwnMiniMapNodes({ Node, o }: { Node: ComponentType<MiniMapNodeProps>; o: MiniMapOptions }) {
+function OwnMiniMapNodes({ Node, o, onNodeClick }: { Node: ComponentType<MiniMapNodeProps>; o: MiniMapOptions; onNodeClick: MiniMapProps['onNodeClick'] }) {
   const flow = useFlow();
   useNodes();
   const of = (v: string | ((n: FlowNode) => string) | undefined, n: FlowNode) => (typeof v === 'function' ? v(n) : v);
   const all: ReactNode[] = [];
   flow?.eachNode((n, x, y, width, height) => all.push(
     <Node key={n.id} id={n.id} {...{ x, y, width, height }} color={of(o.nodeColor, n)} strokeColor={of(o.nodeStrokeColor, n)} strokeWidth={o.nodeStrokeWidth} className={of(o.nodeClassName, n) ?? ''}
-      borderRadius={o.nodeBorderRadius ?? 5} shapeRendering="geometricPrecision" selected={!!n.selected} style={n.style} onClick={o.onNodeClick && ((ev) => { ev.stopPropagation(); o.onNodeClick!(ev.nativeEvent, n); })} />));
+      borderRadius={o.nodeBorderRadius ?? 5} shapeRendering="geometricPrecision" selected={!!n.selected} style={n.style} onClick={onNodeClick && ((ev) => { ev.stopPropagation(); onNodeClick(ev, n); })} />));
   return all;
 }
 
@@ -96,7 +113,7 @@ export const Controls = memo(function Controls({
     <ControlButton className={`react-flow__controls-${name.toLowerCase()}`} title={controlLabel(flow, name)} aria-label={controlLabel(flow, name)} onClick={run} disabled={disabled}><Icon name={icon} /></ControlButton>
   );
   return (
-    <Panel className={['react-flow__controls', orientation, className].filter(Boolean).join(' ')} position={position} style={style} aria-label={label ?? flow?.labels['controls.ariaLabel'] ?? 'Control Panel'}>
+    <Panel data-testid="rf__controls" className={['react-flow__controls', orientation, className].filter(Boolean).join(' ')} position={position} style={style} aria-label={label ?? flow?.labels['controls.ariaLabel'] ?? 'Control Panel'}>
       {showZoom && button('zoomIn', 'zoomIn', () => { void it.zoomIn(); onZoomIn?.(); }, most)}
       {showZoom && button('zoomOut', 'zoomOut', () => { void it.zoomOut(); onZoomOut?.(); }, least)}
       {showFitView && button('fitView', 'fitView', () => { void it.fitView(fitViewOptions); onFitView?.(); })}
@@ -148,21 +165,39 @@ function OpenEdgeToolbar({ edgeId, x, y, alignX, alignY, className, style, ...re
   );
 }
 
-export interface NodeResizeControlProps extends ResizeOptions { nodeId?: string; variant?: ResizeControlVariant; className?: string; style?: CSSProperties; color?: string; autoScale?: boolean; children?: ReactNode }
+/** The handlers of a resizer. */
+export interface ResizeHandlers {
+  shouldResize?: (event: ResizeDragEvent, params: Parameters<NonNullable<ResizeOptions['shouldResize']>>[1]) => boolean;
+  onResizeStart?: (event: ResizeDragEvent, params: Parameters<NonNullable<ResizeOptions['onResizeStart']>>[1]) => void;
+  onResize?: (event: ResizeDragEvent, params: Parameters<NonNullable<ResizeOptions['onResize']>>[1]) => void;
+  onResizeEnd?: (event: ResizeDragEvent, params: Parameters<NonNullable<ResizeOptions['onResizeEnd']>>[1]) => void;
+}
+export interface NodeResizeControlProps extends Omit<ResizeOptions, keyof ResizeHandlers>, ResizeHandlers { nodeId?: string; variant?: ResizeControlVariant; className?: string; style?: CSSProperties; color?: string; autoScale?: boolean; children?: ReactNode }
 /** One line or corner inside a node that resizes it, with your own look. */
 export const NodeResizeControl = memo(function NodeResizeControl({ nodeId, variant = 'handle', className, style, color, autoScale = true, children, position = variant === 'line' ? 'right' : 'bottom-right', ...options }: NodeResizeControlProps) {
   const flow = useFlow();
   const ref = useRef<HTMLDivElement>(null);
   const handle = variant === 'handle';
   const scale = useViewport((v) => (handle && autoScale ? Math.max(1 / v.zoom, 1) : undefined));
-  useLayoutEffect(() => { if (ref.current) flow?.resizers.set(ref.current, { ...options, position, nodeId }); });
+  const [event] = useState(() => createDragEvents(() => ref.current));
+  useLayoutEffect(() => {
+    if (!ref.current) return;
+    const { shouldResize, onResizeStart, onResize, onResizeEnd } = options;
+    flow?.resizers.set(ref.current, {
+      ...options, position, nodeId,
+      onResizeStart: (ev, p) => { const e = event('start', ev); onResizeStart?.(e, p); },
+      onResize: (ev, p) => onResize?.(event('drag', ev), p),
+      onResizeEnd: (ev, p) => onResizeEnd?.(event('end', ev), p),
+      shouldResize: shouldResize && ((ev, p) => shouldResize(event('drag', ev), p)),
+    });
+  });
   return (
     <div ref={ref} className={['react-flow__resize-control nodrag', ...position.split('-'), variant, className].filter(Boolean).join(' ')}
       style={{ ...style, scale, ...(color && { [handle ? 'backgroundColor' : 'borderColor']: color }) }}>{children}</div>
   );
 });
 
-export interface NodeResizerProps extends Omit<ResizeOptions, 'position' | 'resizeDirection'> { nodeId?: string; isVisible?: boolean; color?: string; handleClassName?: string; handleStyle?: CSSProperties; lineClassName?: string; lineStyle?: CSSProperties; autoScale?: boolean }
+export interface NodeResizerProps extends Omit<ResizeOptions, 'position' | 'resizeDirection' | keyof ResizeHandlers>, ResizeHandlers { nodeId?: string; isVisible?: boolean; color?: string; handleClassName?: string; handleStyle?: CSSProperties; lineClassName?: string; lineStyle?: CSSProperties; autoScale?: boolean }
 /** Lines and corners around a node that resize it. */
 export function NodeResizer({ isVisible = true, handleClassName, handleStyle, lineClassName, lineStyle, ...rest }: NodeResizerProps) {
   if (!isVisible) return null;

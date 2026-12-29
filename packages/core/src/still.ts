@@ -7,7 +7,7 @@ import { NodeChangeset } from './changes';
 import type { Mounted } from './index';
 import { arrange } from './layout';
 import { type Route, routePath, routesOf } from './route';
-import { edgeAttributes, edgePath, type EdgeRules, MARKER_COLOR } from './svg';
+import { knownType, edgeAttributes, edgePath, type EdgeRules, MARKER_COLOR } from './svg';
 import type { Ends, Side } from './paths';
 import type { DrawnEdge, EdgeMarker, FlowEdge, FlowNode, FlowOptions, Viewport, XY } from './types';
 import { coreIfLoaded } from './wasm';
@@ -19,6 +19,7 @@ function placeNodes(nodes: FlowNode[], o: FlowOptions = {}): Mounted[] {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const placed = new Map<string, Mounted | null>();
   const manual = o.zIndexMode === 'manual';
+  const parents = new Set(nodes.map((n) => n.parentId));
   const place = (n: FlowNode, depth: number): Mounted | null => {
     const was = placed.get(n.id);
     if (was !== undefined) return was;
@@ -34,7 +35,7 @@ function placeNodes(nodes: FlowNode[], o: FlowOptions = {}): Mounted[] {
     if (o.nodeExtent && !(Array.isArray(n.extent) && !parent)) p = within(p, ...o.nodeExtent[0], ...o.nodeExtent[1]);
     if (parent && n.extent === 'parent') p = within(p, parent.x, parent.y, parent.x + parent.width, parent.y + parent.height);
     const own = (n.zIndex ?? 0) + (n.selected && !manual && o.elevateNodesOnSelect !== false ? SELECTED_Z : 0);
-    const item = { node: n, x: p.x, y: p.y, z: parent && parent.z >= own ? parent.z + 1 : own, width, height };
+    const item = { node: n, x: p.x, y: p.y, z: parent && parent.z >= own ? parent.z + 1 : own, width, height, parent: parents.has(n.id) };
     placed.set(n.id, item);
     return item;
   };
@@ -84,7 +85,7 @@ function stillEdges(placed: Mounted[], edges: FlowEdge[], o: FlowOptions, id: st
       tag('polyline', { style: css({ stroke: color, fill: closed ? color : 'none', strokeWidth: m.strokeWidth ?? 1 }), 'stroke-linecap': 'round', 'stroke-linejoin': 'round', points: `-5,-4 0,0 -5,4${closed ? ' -5,-4' : ''}` })));
     return `url('#${name}')`;
   };
-  const rules: EdgeRules = { own: () => false, selectable: (e) => e.selectable ?? o.elementsSelectable ?? true, focusable: () => false, reconnectable: () => false, radius: 0, description: '' };
+  const rules: EdgeRules = { own: () => false, type: (e) => knownType(e, o), noPan: o.noPanClassName ?? 'nopan', selectable: (e) => e.selectable ?? o.elementsSelectable ?? true, focusable: () => false, reconnectable: () => false, radius: 0, description: '' };
   const manual = o.zIndexMode === 'manual';
   const lift = manual || o.elevateEdgesOnSelect === false ? 0 : 1;
   const drawn = edges.map((e) => {
@@ -96,7 +97,7 @@ function stillEdges(placed: Mounted[], edges: FlowEdge[], o: FlowOptions, id: st
     const z = (e.zIndex ?? 0) + (manual ? 0 : nodeZ + (lift && e.selected ? SELECTED_Z : 0));
     const route = routes?.get(e.id);
     const [markerStart, markerEnd] = [marker(e.markerStart), marker(e.markerEnd)];
-    if (o.ownEdgeTypes?.includes(e.type ?? 'default')) { own.push({ edge: e, ...ends, z, route, markerStart, markerEnd, reconnecting: false } as DrawnEdge); return ''; }
+    if (o.ownEdgeTypes?.includes(knownType(e, o))) { own.push({ edge: e, ...ends, z, route, markerStart, markerEnd, reconnecting: false } as DrawnEdge); return ''; }
     const [d, x, y] = route ? routePath(e.type, ends, route, e.pathOptions?.borderRadius) : edgePath(core[0], core[1], e.type, ends, e.pathOptions);
     const path = tag('path', { class: 'react-flow__edge-path', d, style: css(e.style), 'marker-start': markerStart, 'marker-end': markerEnd });
     let label = '';
