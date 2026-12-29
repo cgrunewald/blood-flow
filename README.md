@@ -13,7 +13,7 @@
 > [!WARNING]
 > **blood-flow is early work and will change.** The packages aren't published, so use them from this repository. What behaves like React Flow is listed under [What works](#what-works), and so are [the differences](#compared-with-react-flow).
 
-blood-flow draws diagrams of nodes and edges. The core is written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly, and WebGPU draws the edges.
+blood-flow draws diagrams of nodes and edges. The core is written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly, and the graphics card draws the edges, through WebGPU or, where a browser lacks it, WebGL.
 
 - **Fast.** 10,000 nodes open in 103 ms, against 1,244 ms for [React Flow](https://reactflow.dev), and pan with less than half the work per frame. [All the numbers](#benchmarks), including the ones where React Flow wins.
 - **Automatic layout is built in.** 1,000 nodes in groups are arranged in 15 ms, against 2,054 ms for ELK and 6,507 ms for dagre, with fewer crossings than either. [How they compare](#benchmark-of-automatic-layout).
@@ -172,7 +172,17 @@ const { layout, fitView } = useReactFlow();
 | `label` | Text, with `labelStyle`, `labelShowBg`, `labelBgStyle`, `labelBgPadding` |
 | `style`, `className`, `animated`, `zIndex`, `reconnectable`, `focusable`, `interactionWidth` | As in React Flow |
 
-Curved and straight edges, with or without arrowheads, are drawn by the GPU. Your own, and stepped, labelled, animated, dashed or selected ones, and those attached to nodes in groups, are SVG. So is everything where WebGPU isn't available.
+Curved and straight edges, with or without arrowheads, are drawn by the GPU. Your own, and stepped, labelled, animated, dashed or selected ones, and those attached to nodes in groups, are SVG. So is everything where neither WebGPU nor WebGL is available.
+
+### Very large diagrams
+
+A browser can't move thousands of elements at once without dropping frames, and zoomed out far enough, all of them are in view. `farView` has blood-flow draw the nodes as plain boxes below a zoom that you choose, on the canvas that holds the edges:
+
+```tsx
+<BloodFlow farView={{ zoom: 0.3, nodeColor: (node) => node.data.color, nodeBorderRadius: 20 }} … />
+```
+
+Above that zoom the nodes are your components again. It is off unless you ask for it: while nodes are boxes they can't be clicked, dragged or focused, and what their components keep in state is forgotten. It has no effect where edges are SVG.
 
 ![The states of a cat, with labels and loops](docs/cat.png)
 
@@ -296,7 +306,7 @@ Every function, component, hook and type that React Flow 13.1.0 exports has the 
 - `onPaneScroll` and `onDoubleClick` are also called when the wheel or the double click zooms. React Flow keeps those to itself.
 - With `connectionMode="loose"`, a line snaps to the handle under the pointer, also when the handles of a node have no ids.
 - `<MiniMap>` passes attributes such as `id` and `title` on to its element. React Flow accepts them and drops them.
-- With WebGPU, edges have no elements of their own unless they need one, so an edge's event has the pane as its `currentTarget`.
+- With WebGPU or WebGL, edges have no elements of their own unless they need one, so an edge's event has the pane as its `currentTarget`.
 
 ## How it is tested
 
@@ -306,9 +316,10 @@ React Flow 13.1.0 is the reference. The same page runs once with each library, r
 |---|---|
 | **17 kinds of diagram**: fit, drag a node, drag a container, zoom, pan, click an edge, delete a node, delete a container | All equal: node places, sizes and stacking, edge paths, arrowheads, labels, viewport, selection |
 | **Very detailed nodes**, 110 elements each, 12 steps: buttons, typing, lists, drag handles, sections that open, leaving the screen and coming back, tabbing | All equal |
-| **71 interaction sequences**: dragging, selecting, connecting, deleting, touch | All equal, with SVG edges and with WebGPU edges |
-| **139 more** for your own edges, resizing, reconnecting, keys and focus, background, minimap, controls, toolbars, stores and the hooks | All equal, with SVG edges and with WebGPU edges |
+| **71 interaction sequences**: dragging, selecting, connecting, deleting, touch | All equal, with edges in SVG, WebGPU and WebGL |
+| **139 more** for your own edges, resizing, reconnecting, keys and focus, background, minimap, controls, toolbars, stores and the hooks | All equal, with edges in SVG, WebGPU and WebGL |
 | **Names**: what React Flow exports, with its props, parameters and fields | All here |
+| **`farView`**: opened from far away and zoomed in, for groups, a network and detailed nodes | Boxes and no elements far away, and then the same nodes and edges as without it |
 | **Development warnings**: new node types on every render, a missing stylesheet, and silence in production | As in React Flow |
 | **Server rendering**: what the server sends, and the browser taking over | Same nodes and edges, no blank frame |
 | **48 automatic layouts** on screen: four directions, three edge types, groups, loops and labels | No overlaps, everything inside its group, and no edge crosses a node |
@@ -316,7 +327,7 @@ React Flow 13.1.0 is the reference. The same page runs once with each library, r
 
 The kinds are flowchart, org chart, mind map, nested groups, groups eight deep, swimlanes, database schema, state machine, dependency graph, network, data pipeline, class diagram, family tree, timeline, detailed nodes, a single node, and a mix of odd cases (overlaps, hidden parts, parents listed after children, edges to nothing). To look at one, build the bench pages, run `pnpm --filter bench exec vite preview --open`, and add `?diagram=nested&lib=bf` to the address, or `lib=rf` for React Flow.
 
-The diagrams are compared without a GPU, so that edges can be read as SVG. How WebGPU edges look was compared by eye in screenshots.
+The diagrams are compared without a GPU, so that edges can be read as SVG. How WebGPU and WebGL edges look was compared in screenshots.
 
 In a few places React Flow's own behaviour looks like a mistake, and blood-flow doesn't copy it. For example, tabbing to a node in a group that is off screen moves React Flow's view to the wrong place. The test files say where.
 
@@ -324,7 +335,7 @@ In a few places React Flow's own behaviour looks like a mistake, and blood-flow 
 
 ![From one node out to a galaxy of 10,000, and back](docs/galaxy.webp)
 
-10,000 nodes and as many edges. Close up the nodes are React components. From far away, where their labels couldn't be read, the demo draws them as one WebGL picture instead, because no browser moves 10,000 elements at once without dropping frames. The animation was recorded frame by frame, so it shows the diagram and not the speed. The speed is in the tables.
+10,000 nodes and as many edges, all in one `<BloodFlow>`. Close up the nodes are React components. From far away, [`farView`](#very-large-diagrams) has blood-flow draw them as boxes. The animation was recorded frame by frame, so it shows the diagram and not the speed. The speed is in the tables.
 
 blood-flow against React Flow 13.1.0. Pan, zoom and drag are milliseconds of main-thread work per frame; load is the time until the first full picture. Lower is better, and bold marks where blood-flow is ahead.
 
@@ -400,7 +411,8 @@ pnpm --filter bench exec vite build     # the pages that everything below uses
 
 node conformance/diagrams.mjs           # kinds of diagram
 node conformance/detailed.mjs           # very detailed nodes
-node conformance/interact.mjs           # interaction sequences; --gpu for WebGPU edges
+node conformance/interact.mjs           # interaction sequences; --gpu for WebGPU edges, --webgl for WebGL
+node conformance/farview.mjs            # nodes from far away; --webgl for WebGL
 node conformance/features.mjs           # edges of your own, resizing, extras, hooks; --gpu
 node conformance/autolayout.mjs         # automatic layout on screen; --gpu
 node conformance/geometry.mjs           # paths and rectangles against @xyflow/system

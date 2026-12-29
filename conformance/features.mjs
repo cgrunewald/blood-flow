@@ -1,6 +1,6 @@
 // Your own edges, resizing, reconnecting, keys, focus, the extras and the hooks: the same input into React Flow and
 // blood-flow must give the same reports and the same screen.
-// Usage: node conformance/features.mjs [--gpu] [name filter]   (build first: pnpm --filter bench exec vite build)
+// Usage: node conformance/features.mjs [--gpu | --webgl] [name filter]   (build first: pnpm --filter bench exec vite build)
 import { fileURLToPath } from 'node:url';
 import { launch } from '../bench/browser.mjs';
 import { serve } from '../bench/serve.mjs';
@@ -233,10 +233,11 @@ const cases = {
 };
 
 const args = process.argv.slice(2);
-const gpu = args.includes('--gpu');
+const webgl = args.includes('--webgl');
+const gpu = webgl || args.includes('--gpu');
 const filter = args.find((a) => !a.startsWith('-')) ?? '';
 const server = await serve(fileURLToPath(new URL('../bench', import.meta.url)));
-const { browser, page: first } = await launch({ headless: !gpu });
+const { browser, page: first } = await launch({ headless: !gpu, webgpu: !webgl });
 let bad = 0, count = 0;
 const near = (a, b) => typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) < 0.03;
 const same = (a, b) => a === b || near(a, b) || (a && b && typeof a === 'object' && typeof b === 'object' && Object.keys({ ...a, ...b }).every((k) => same(a[k], b[k])));

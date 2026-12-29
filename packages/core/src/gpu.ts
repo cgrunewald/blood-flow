@@ -1,5 +1,22 @@
-/** Draws bezier and straight edges with WebGPU. Node positions live in a storage buffer that edges index. */
+/** Draws bezier and straight edges, and nodes as plain boxes, with WebGPU. Node positions live in a storage buffer that both index. */
 const MAX_SEGMENTS = 32;
+export const segmentsAt = (zoom: number) => Math.max(4, Math.min(MAX_SEGMENTS, Math.ceil(MAX_SEGMENTS * zoom)));
+
+/** What draws under the nodes. `gl.ts` has the other one. */
+export interface Renderer {
+  /** Whether any edge has an arrowhead to draw. */
+  heads: boolean;
+  /** Whether to draw nodes as boxes. */
+  boxes: boolean;
+  setNodes(data: Float32Array): void;
+  updateNode(index: number, data: Float32Array): void;
+  setEdges(data: Uint32Array): void;
+  updateEdge(index: number, data: Uint32Array): void;
+  /** Per box the index of its node and its colour, in the order they are drawn. */
+  setBoxes(data: Uint32Array): void;
+  draw(x: number, y: number, zoom: number, width: number, height: number, color: number[], selected: number[], marker: number[], strokeWidth: number, radius: number): void;
+  destroy(): void;
+}
 const EDGE_BYTES = 32;
 
 const SHADER = /* wgsl */ `
@@ -9,7 +26,7 @@ struct View {
   color: vec4f,
   selected: vec4f,
   marker: vec4f,
-  width: f32, dpr: f32,
+  width: f32, dpr: f32, radius: f32,
 }
 struct Node { hi: vec2f, lo: vec2f, size: vec2f, pad: vec2f }
 @group(0) @binding(0) var<uniform> view: View;
@@ -131,15 +148,46 @@ fn segment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
   }
   let a = in.color.a * clamp((0.5 - d) * in.unit + 0.5, 0.0, 1.0);
   return vec4f(in.color.rgb * a, a);
+}
+
+// Nodes seen from far away: rounded boxes. Lengths are in pixels of the screen.
+struct Box {
+  @builtin(position) pos: vec4f,
+  @location(0) at: vec2f,
+  @location(1) @interpolate(flat) extent: vec2f,
+  @location(2) @interpolate(flat) color: vec4f,
+}
+@vertex fn box_vs(@builtin(vertex_index) vi: u32, @location(0) box: vec2u) -> Box {
+  var out: Box;
+  let node = nodes[box.x];
+  let extent = node.size * view.zoom * view.dpr * 0.5;
+  let at = (vec2f(f32(vi & 1u), f32(vi >> 1u)) * 2.0 - 1.0) * (extent + 0.5);
+  let s = to_screen(node, vec2f(0.0)) + (extent + at) / view.dpr;
+  out.pos = select(vec4f(2.0, 2.0, 2.0, 1.0), vec4f(s.x / view.size.x * 2.0 - 1.0, 1.0 - s.y / view.size.y * 2.0, 0.0, 1.0), extent.x > 0.0 && extent.y > 0.0);
+  out.at = at;
+  out.extent = extent;
+  out.color = unpack4x8unorm(box.y).wzyx;
+  return out;
+}
+@fragment fn box_fs(in: Box) -> @location(0) vec4f {
+  let r = min(view.radius * view.zoom * view.dpr, min(in.extent.x, in.extent.y));
+  // How much of the pixel the box covers, so that boxes smaller than a pixel fade out. Then the corners.
+  let cover = clamp(min(in.at + 0.5, in.extent) - max(in.at - 0.5, -in.extent), vec2f(0.0), vec2f(1.0));
+  let q = max(abs(in.at) - in.extent + r, vec2f(0.0));
+  let round = select(1.0, clamp(0.5 + r - length(q), 0.0, 1.0), r > 0.5 && q.x > 0.0 && q.y > 0.0);
+  let a = in.color.a * cover.x * cover.y * round;
+  return vec4f(in.color.rgb * a, a);
 }`;
 
-export class EdgeRenderer {
+export class GpuRenderer implements Renderer {
   private nodes?: GPUBuffer;
   private edges?: GPUBuffer;
   private bind?: GPUBindGroup;
   private count = 0;
-  /** Whether any edge has an arrowhead for the GPU. */
+  private boxData?: GPUBuffer;
+  private boxCount = 0;
   heads = false;
+  boxes = false;
   private uniform: GPUBuffer;
   private data = new Float32Array(24);
 
@@ -150,11 +198,12 @@ export class EdgeRenderer {
     private layout: GPUBindGroupLayout,
     private pipeline: GPURenderPipeline,
     private headPipeline: GPURenderPipeline,
+    private boxPipeline: GPURenderPipeline,
   ) {
     this.uniform = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   }
 
-  static async create(canvas: HTMLCanvasElement): Promise<EdgeRenderer | null> {
+  static async create(canvas: HTMLCanvasElement): Promise<GpuRenderer | null> {
     const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) return null;
     const device = await adapter.requestDevice({
@@ -175,21 +224,21 @@ export class EdgeRenderer {
       ],
     });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [group] });
-    const make = (vs: string, fs: string, topology: GPUPrimitiveTopology) => device.createRenderPipelineAsync({
+    const EDGES: GPUVertexBufferLayout = { arrayStride: EDGE_BYTES, stepMode: 'instance', attributes: [
+      { shaderLocation: 0, offset: 0, format: 'uint32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }] };
+    const BOXES: GPUVertexBufferLayout = { arrayStride: 8, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32x2' }] };
+    const make = (vs: string, fs: string, topology: GPUPrimitiveTopology, buffer = EDGES) => device.createRenderPipelineAsync({
       layout,
       vertex: {
         module,
         entryPoint: vs,
-        buffers: [
-          { arrayStride: EDGE_BYTES, stepMode: 'instance', attributes: [
-            { shaderLocation: 0, offset: 0, format: 'uint32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }] },
-        ],
+        buffers: [buffer],
       },
       fragment: { module, entryPoint: fs, targets: [{ format, blend: { color: blend, alpha: blend } }] },
       primitive: { topology },
     });
-    const [pipeline, heads] = await Promise.all([make('vs', 'fs', 'triangle-strip'), make('head_vs', 'head_fs', 'triangle-list')]);
-    return new EdgeRenderer(device, context, canvas, group, pipeline, heads);
+    const [pipeline, heads, boxes] = await Promise.all([make('vs', 'fs', 'triangle-strip'), make('head_vs', 'head_fs', 'triangle-list'), make('box_vs', 'box_fs', 'triangle-strip', BOXES)]);
+    return new GpuRenderer(device, context, canvas, group, pipeline, heads, boxes);
   }
 
   private upload(old: GPUBuffer | undefined, data: ArrayBufferView, usage: number): GPUBuffer {
@@ -223,7 +272,12 @@ export class EdgeRenderer {
     if (this.edges) this.device.queue.writeBuffer(this.edges, index * EDGE_BYTES, data as unknown as GPUAllowSharedBufferSource);
   }
 
-  draw(x: number, y: number, zoom: number, width: number, height: number, color: number[], selected: number[], marker: number[], strokeWidth: number) {
+  setBoxes(data: Uint32Array) {
+    this.boxCount = data.length / 2;
+    this.boxData = this.upload(this.boxData, data, GPUBufferUsage.VERTEX);
+  }
+
+  draw(x: number, y: number, zoom: number, width: number, height: number, color: number[], selected: number[], marker: number[], strokeWidth: number, radius: number) {
     if (!this.bind || !this.edges || !width || !height) return;
     const dpr = devicePixelRatio;
     const pw = Math.round(width * dpr);
@@ -236,8 +290,8 @@ export class EdgeRenderer {
     const camY = -y / zoom;
     const hx = Math.fround(camX);
     const hy = Math.fround(camY);
-    const segments = Math.max(4, Math.min(MAX_SEGMENTS, Math.ceil(MAX_SEGMENTS * zoom)));
-    this.data.set([hx, hy, camX - hx, camY - hy, width, height, zoom, segments, ...color, ...selected, ...marker, strokeWidth, dpr]);
+    const segments = segmentsAt(zoom);
+    this.data.set([hx, hy, camX - hx, camY - hy, width, height, zoom, segments, ...color, ...selected, ...marker, strokeWidth, dpr, radius]);
     this.device.queue.writeBuffer(this.uniform, 0, this.data);
     const encoder = this.device.createCommandEncoder();
     const pass = encoder.beginRenderPass({
@@ -251,6 +305,11 @@ export class EdgeRenderer {
       pass.setPipeline(this.headPipeline);
       pass.draw(12, this.count);
     }
+    if (this.boxes && this.boxData && this.boxCount) {
+      pass.setPipeline(this.boxPipeline);
+      pass.setVertexBuffer(0, this.boxData);
+      pass.draw(4, this.boxCount);
+    }
     pass.end();
     this.device.queue.submit([encoder.finish()]);
   }
@@ -258,6 +317,7 @@ export class EdgeRenderer {
   destroy() {
     this.nodes?.destroy();
     this.edges?.destroy();
+    this.boxData?.destroy();
     this.uniform.destroy();
     this.device.destroy();
   }

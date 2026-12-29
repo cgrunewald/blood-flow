@@ -76,5 +76,5 @@ export function App() {
     }),
   });
   return <Root nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onInit={(f: any) => { flow = f; (window as any).flow = f; }}
-    onConnect={(c: any) => setEdges((es: any) => lib.addEdge(c, es))} minZoom={0.05} deleteKeyCode="Delete" onlyRenderVisibleElements={q.get('visible') === '1' || (blood ? undefined : false)} webgpu={blood ? q.get('gpu') !== '0' : undefined} {...view} />;
+    onConnect={(c: any) => setEdges((es: any) => lib.addEdge(c, es))} minZoom={0.05} deleteKeyCode="Delete" onlyRenderVisibleElements={q.get('visible') === '1' || (blood ? undefined : false)} webgpu={blood ? q.get('gpu') !== '0' : undefined} farView={blood && q.get('far') ? { zoom: +q.get('far')!, nodeColor: '#f00' } : undefined} {...view} />;
 }

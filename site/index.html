@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>blood-flow: stupidly fast node diagrams</title>
-<meta name="description" content="Node diagrams with React Flow's interface. The core is written in Blood, compiled to WebAssembly, and WebGPU draws the edges.">
+<meta name="description" content="Node diagrams with React Flow's interface. The core is written in Blood, compiled to WebAssembly, and the graphics card draws the edges.">
 <meta name="theme-color" content="#050102">
 <meta property="og:title" content="blood-flow">
 <meta property="og:description" content="Stupidly fast node diagrams, with React Flow's interface.">
@@ -67,7 +67,7 @@ footer { margin-top: 56px; font-size: 14px; color: #c09891 }
   <section class="numbers">
     <h2>How fast?</h2>
     <p><strong>10,000 nodes open in 103 ms</strong>, against 1,244 ms for React Flow 13.1.0 on its faster setting. <strong>1,000 nodes in groups are arranged in 15 ms</strong>, against 2,054 ms for ELK. The <a href="https://github.com/cgrunewald/blood-flow#benchmarks">benchmarks</a> say how that was measured, and where the others win.</p>
-    <p>The core is written in <a href="https://github.com/anomalyco/blood">Blood</a> and compiled to WebAssembly, and WebGPU draws the edges. Without WebGPU they are SVG. It is early work, and used from its repository for now.</p>
+    <p>The core is written in <a href="https://github.com/anomalyco/blood">Blood</a> and compiled to WebAssembly, and WebGPU draws the edges, or WebGL in browsers without it. It is early work, and used from its repository for now.</p>
   </section>
   <footer>MIT licence. The film is written in Blood too, with <a href="https://github.com/anomalyco/bloodshot">Bloodshot</a>.</footer>
 </main>

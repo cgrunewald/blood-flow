@@ -200,6 +200,16 @@ export interface Interaction {
 }
 export type ChangeMiddleware<C> = (changes: C[]) => C[];
 
+/** How nodes look from far away. The names are those of the minimap. */
+export interface FarView {
+  /** Nodes are boxes while the zoom is below this. */
+  zoom: number;
+  /** A CSS colour. By default the background in a node's `style`, or else grey. */
+  nodeColor?: string | ((node: FlowNode) => string);
+  /** In the units of the flow. Defaults to 3. */
+  nodeBorderRadius?: number;
+}
+
 /** Names, meanings and defaults are React Flow's. */
 export interface FlowOptions {
   defaultViewport?: Viewport;
@@ -307,8 +317,14 @@ export interface FlowOptions {
   edgeWidth?: number;
   /** The colour of arrowheads that have none of their own. Defaults to `#b1b1b7`. */
   defaultMarkerColor?: string;
-  /** Set to `false` to draw edges as SVG even where WebGPU works. */
+  /** Set to `false` to draw edges as SVG, even where WebGPU or WebGL works. */
   webgpu?: boolean;
+  /**
+   * Below a zoom, draws nodes as plain boxes on the canvas of the edges, and none of their components. That keeps very
+   * large diagrams smooth while all of them is in view. Nodes can't be clicked, dragged or focused then. Has no effect
+   * where edges are SVG.
+   */
+  farView?: FarView;
 
   /**
    * Told what is wrong with what you pass, such as an edge to a handle that isn't there, once for each problem. Without

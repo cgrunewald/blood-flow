@@ -1,6 +1,6 @@
 // Plays the same mouse and key input into React Flow and blood-flow and requires the same reports and result.
-// Usage: node conformance/interact.mjs [--gpu] [name filter]   (build first: pnpm --filter bench exec vite build)
-// Runs headless with SVG edges, several cases at once. With --gpu: one visible window with WebGPU edges.
+// Usage: node conformance/interact.mjs [--gpu | --webgl] [name filter]   (build first: pnpm --filter bench exec vite build)
+// Runs headless with SVG edges, several cases at once. With --gpu or --webgl: one visible window with edges drawn by WebGPU or WebGL.
 import { fileURLToPath } from 'node:url';
 import { launch } from '../bench/browser.mjs';
 import { serve } from '../bench/serve.mjs';
@@ -130,10 +130,11 @@ const cases = {
 };
 
 const args = process.argv.slice(2);
-const gpu = args.includes('--gpu');
+const webgl = args.includes('--webgl');
+const gpu = webgl || args.includes('--gpu');
 const filter = args.find((a) => !a.startsWith('-')) ?? '';
 const server = await serve(fileURLToPath(new URL('../bench', import.meta.url)));
-const { browser, page: first } = await launch({ headless: !gpu, hasTouch: true });
+const { browser, page: first } = await launch({ headless: !gpu, webgpu: !webgl, hasTouch: true });
 let bad = 0;
 let count = 0;
 async function run(page, name, steps, errors) {

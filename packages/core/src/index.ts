@@ -1,5 +1,6 @@
 import { type Changeset, EdgeChangeset, NodeChangeset } from './changes';
-import { EdgeRenderer } from './gpu';
+import { GlRenderer } from './gl';
+import { GpuRenderer, type Renderer } from './gpu';
 import { boundsOf, getViewportForBounds, type Rect } from './graph';
 import { createInstance, type FlowInstance } from './instance';
 import { Input, type ResizeOptions } from './input';
@@ -103,8 +104,8 @@ export class Flow {
    */
   private sheet = document.createElement('div');
   private spoken = document.createElement('div');
-  /** `undefined` until WebGPU has either started or failed. */
-  private gpu?: EdgeRenderer | null;
+  /** Draws with WebGPU, or with WebGL where that is missing. `undefined` until it has started, null if neither works. */
+  private gpu?: Renderer | null;
   /** @internal */ readonly svgEdges = new SvgEdges(this.edgeRules());
   /** Take the focus when it arrives by the Tab key while edges are on the GPU, where it can't go. */
   private gates = [document.createElement('i'), document.createElement('i')];
@@ -151,7 +152,7 @@ export class Flow {
   private fitPending: boolean;
   private mounted: readonly Mounted[] = [];
   private mountedSlots: number[] = [];
-  private mountedView?: Viewport & { w: number; h: number; all: boolean };
+  private mountedView?: Viewport & { w: number; h: number; all: boolean; far: boolean };
   private listeners = new Set<() => void>();
   private viewListeners = new Set<() => void>();
   private nodeListeners = new Set<() => void>();
@@ -247,14 +248,57 @@ export class Flow {
   }
 
   private async startGpu() {
-    const gpu = this.options.webgpu === false ? null : await EdgeRenderer.create(this.canvas).catch(() => null);
+    const gpu = this.options.webgpu === false ? null : await GpuRenderer.create(this.canvas).catch(() => null) ?? this.startGl();
     if (this.destroyed) return gpu?.destroy();
     this.gpu = gpu;
     this.uploadNodes();
     this.staleEdges = 'all';
     this.svgStale = true;
+    this.boxesStale = true;
     this.showGates();
     this.invalidate();
+  }
+  private startGl(): Renderer | null {
+    if (this.destroyed) return null;
+    try {
+      return GlRenderer.create(this.canvas, () => {
+        // The browser took the canvas away. Edges go on as SVG, and nodes as elements.
+        if (this.destroyed) return;
+        this.gpu = null;
+        this.canvas.style.display = this.sheet.style.display = 'none';
+        this.svgStale = true;
+        this.showGates();
+        this.invalidate();
+      });
+    } catch (e) {
+      console.warn(e);
+      return null;
+    }
+  }
+
+  // ── Nodes from far away ─────────────────────────────────────────────────────────────────────
+
+  private far = false;
+  private boxesStale = true;
+  /** Coming back needs a little more zoom than leaving, so that nothing flickers at the border. */
+  private lookFar() {
+    const at = this.gpu === null ? 0 : this.options.farView?.zoom ?? 0;
+    this.far = this.view.zoom < (this.far ? at * 1.1 : at);
+  }
+  private uploadBoxes() {
+    if (!this.gpu || !this.boxesStale) return;
+    this.boxesStale = false;
+    const color = this.options.farView?.nodeColor;
+    const z = (slot: number) => this.place[slot * 3 + 2];
+    const slots = this.nodes.map((_, i) => i).filter((i) => !this.nodes[i].hidden);
+    if (slots.some((slot, i) => i && z(slot) < z(slots[i - 1]))) slots.sort((a, b) => z(a) - z(b));
+    const rows = new Uint32Array(slots.length * 2);
+    slots.forEach((slot, i) => {
+      const n = this.nodes[slot];
+      rows[i * 2] = slot;
+      rows[i * 2 + 1] = packed((typeof color === 'function' ? color(n) : color) ?? n.style?.background ?? n.style?.backgroundColor ?? '#b1b1b7');
+    });
+    this.gpu.setBoxes(rows);
   }
 
   /** Replaces the options. Cheap when nothing but callbacks changed. */
@@ -308,6 +352,10 @@ export class Flow {
     if (layoutKey !== this.layoutKey) {
       this.layoutKey = layoutKey;
       this.layoutDue = !!o.autoLayout;
+      this.invalidate();
+    }
+    if (o.farView !== before.farView) {
+      this.boxesStale = true;
       this.invalidate();
     }
     if (o.onSelectionChange !== before.onSelectionChange) this.selectionMayHaveChanged();
@@ -479,6 +527,7 @@ export class Flow {
     this.nodes = next;
     this.awaiting = 0;
     this.anySelected = next.some((n) => n.selected);
+    this.boxesStale = true;
     if (!same || this.stepsChanged(next)) return this.replaceNodes(next);
 
     const changed: number[] = [];
@@ -534,6 +583,7 @@ export class Flow {
     }
     this.layoutDue = true;
     this.place = new Float64Array(next.length * 3);
+    this.boxesStale = true;
     this.typeSource.clear();
     for (const n of next) if (this.known.has(n.id)) this.typeSource.set(n.type ?? 'default', n.id);
     for (const [type, id] of this.typeSource) this.lendHandles(type, id);
@@ -685,7 +735,7 @@ export class Flow {
     }
     this.syncMoved();
     // Nodes without a size were mounted to be measured. Those off screen can go again.
-    if (changes.length) this.mountedView = undefined;
+    if (changes.length || this.far) this.mountedView = undefined;
     if (changes.length) this.updateMounted(new Set(changes.map((c) => this.slots.get(c.id)!)));
     this.emit({ nodes: changes, edges: [] });
     this.nodesChanged();
@@ -746,15 +796,29 @@ export class Flow {
     const v = this.view;
     const m = this.mountedView;
     const all = !(this.options.onlyRenderVisibleElements ?? this.nodes.length > KEEP_MOUNTED);
-    const covered = m && m.all === all && (all || m.zoom === v.zoom && m.w === this.width && m.h === this.height
+    this.lookFar();
+    const { far } = this;
+    const covered = m && m.all === all && m.far === far && (all || far || m.zoom === v.zoom && m.w === this.width && m.h === this.height
       && Math.abs(m.x - v.x) < MOUNT_MARGIN && Math.abs(m.y - v.y) < MOUNT_MARGIN);
     if (covered && !changed?.size && !this.moved.size) return;
     let slots = this.mountedSlots;
     if (!covered) {
-      this.mountedView = { ...v, w: this.width, h: this.height, all };
+      this.mountedView = { ...v, w: this.width, h: this.height, all, far };
       const n = this.nodes.length;
-      const count = this.e.bf_visible(this.h, this.width, this.height, all ? 1e12 : MOUNT_MARGIN, this.scratch.ptr, this.scratch.u32(n).length) >>> 0;
+      const count = this.e.bf_visible(this.h, this.width, this.height, all || far ? 1e12 : MOUNT_MARGIN, this.scratch.ptr, this.scratch.u32(n).length) >>> 0;
       slots = Array.from(this.scratch.u32(n).subarray(0, count));
+      if (far) {
+        // Boxes need no elements. What has to be measured does: nodes without a size, and one of each type for its handles.
+        const types = new Set(this.typeSource.keys());
+        slots = slots.filter((slot) => {
+          const node = this.nodes[slot];
+          const type = node.type ?? 'default';
+          const sized = (node.measured?.width ?? node.width ?? this.measured.get(node.id)?.width) && (node.measured?.height ?? node.height ?? this.measured.get(node.id)?.height);
+          if (sized && types.has(type)) return false;
+          types.add(type);
+          return true;
+        });
+      }
       // Removing a grabbed element would end its touch gesture.
       const held = this.slots.get(this.input?.held ?? '');
       if (held !== undefined && !slots.includes(held)) slots.push(held);
@@ -1420,10 +1484,12 @@ export class Flow {
     this.wake();
     if (!this.gpu) return;
     // A canvas under the nodes costs time even when it is empty.
-    if (this.gpuShown !== this.gpuEdges) this.canvas.style.display = this.sheet.style.display = (this.gpuShown = this.gpuEdges) ? '' : 'none';
-    if (!this.gpuEdges) return;
+    if (this.gpuShown !== (this.gpuEdges || this.far)) this.canvas.style.display = this.sheet.style.display = (this.gpuShown = this.gpuEdges || this.far) ? '' : 'none';
+    if (!this.gpuShown) return;
     this.gpu.heads = this.gpuHeads;
-    this.gpu.draw(x, y, zoom, this.width, this.height, this.colors.edge, this.colors.selected, this.colors.marker, this.options.edgeWidth ?? 1);
+    this.gpu.boxes = this.far;
+    if (this.far) this.uploadBoxes();
+    this.gpu.draw(x, y, zoom, this.width, this.height, this.colors.edge, this.colors.selected, this.colors.marker, this.options.edgeWidth ?? 1, this.options.farView?.nodeBorderRadius ?? 3);
   };
 
   private wake() {
