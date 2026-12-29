@@ -1,13 +1,14 @@
 import {
   addEdge, applyEdgeChanges, applyNodeChanges, type Connection, Flow, type FlowEdge, type FlowInstance, type FlowNode, type FlowOptions, type HandleType,
-  firstView, LABELS, type Mounted, nodeClass, placeNodes, preload, type Side, stillEdges,
+  LABELS, type Mounted, nodeClass, preload, type Side,
 } from '@blood-flow/core';
 import {
-  type ComponentType, type CSSProperties, type HTMLAttributes, memo, type ReactNode, type Ref, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo,
+  type ComponentType, type CSSProperties, type HTMLAttributes, memo, type ReactNode, type Ref, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo,
   useRef, useState, useSyncExternalStore,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Holder, HolderContext, NodeContext, none, NOTHING, useFlow } from './context';
+import { Holder, HolderContext, NodeContext, isStill, none, NOTHING, useFlow } from './context';
+import { Still } from './still';
 import { type ConnectionLineComponent, Edges, type EdgeTypes, OwnConnectionLine } from './edges';
 
 export * from '@blood-flow/core';
@@ -15,7 +16,8 @@ export { useFlow, useNodeId } from './context';
 export { BaseEdge, type BaseEdgeProps, BezierEdge, type ConnectionLineComponent, type ConnectionLineProps, EdgeLabelRenderer, type EdgeProps, EdgeText, type EdgeTextProps, type EdgeTypes, SimpleBezierEdge, SmoothStepEdge, StepEdge, StraightEdge } from './edges';
 export * from './extras';
 export { experimental_useOnEdgesChangeMiddleware, experimental_useOnNodesChangeMiddleware, useConnectionStore, useEdgesStore, useEqualSelector, useNodesStore, useOptionsStore, useReactFlowStoreApi, useSelectionStore, useShallow, useViewportStore } from './store-hooks';
-export type { ConnectionStore, EdgesStore, NodesStore, ReactFlowState, ReactFlowStoreApi, SelectionStore, StoreApi, ViewportStore } from './stores';
+export type { PubSub } from './pub-sub';
+export type { ReactFlowActions, ConnectionStore, EdgesStore, NodesStore, ReactFlowState, ReactFlowStoreApi, SelectionStore, StoreApi, ViewportStore } from './stores';
 export { useConnection, useEdge, useEdges, useEdgesData, useEdgesState, useInternalNode, useInternalNodes, useKeyPress, useNode, useNodeConnections, type UseNodeConnectionsParams, useNodes, useNodesData, useNodesInitialized, useNodesState, type NoConnection, useOnSelectionChange, useOnViewportChange, useReactFlow, useUpdateNodeInternals, useViewport } from './hooks';
 if (typeof window !== 'undefined') preload();
 
@@ -107,8 +109,8 @@ const NodeView = memo(function NodeView({ flow, item, types, place }: { flow: Fl
   if (context.connectable !== connectable) setContext({ id, connectable });
   const focusable = node.focusable ?? flow.options.nodesFocusable ?? true;
   return (
-    <div ref={ref} className={nodeClass(flow, item)} data-id={id} tabIndex={focusable ? 0 : undefined} role={focusable ? 'group' : undefined}
-      aria-roledescription="node" aria-label={node.ariaLabel} aria-describedby={focusable ? `react-flow__node-desc-${flow.id}` : undefined} style={{ ...place, ...node.style, width: node.width ?? node.style?.width, height: node.height ?? node.style?.height }}>
+    <div ref={ref} className={nodeClass(flow, item)} data-id={id} tabIndex={focusable ? 0 : undefined} role={node.ariaRole ?? (focusable ? 'group' : undefined)}
+      aria-roledescription="node" aria-label={node.ariaLabel} aria-describedby={focusable ? `react-flow__node-desc-${flow.id}` : undefined} style={{ ...place, ...node.style, width: node.width ?? node.style?.width, height: node.height ?? node.style?.height }} {...node.domAttributes}>
       <NodeContext value={context}>
         <Type id={id} data={node.data} type={type} selected={node.selected ?? false} dragging={node.dragging ?? false}
           draggable={flow.isDraggable(node)} selectable={flow.isSelectable(node)} deletable={node.deletable ?? true} isConnectable={connectable}
@@ -125,35 +127,10 @@ const Nodes = memo(function Nodes({ flow, types }: { flow: Flow; types?: NodeTyp
   return createPortal(mounted.map((item) => <NodeView key={item.node.id} flow={flow} item={item} types={types} />), flow.nodesEl);
 });
 
-/** The diagram as a server draws it, which stays on screen until the flow has drawn it again. */
-function Still({ nodes, edges, options, types }: { nodes: FlowNode[]; edges: FlowEdge[]; options: FlowOptions; types?: NodeTypes }) {
-  const id = useId();
-  const placed = placeNodes(nodes, options);
-  const { x, y, zoom } = firstView(placed, options);
-  const flow = {
-    id, options, attach: () => {},
-    isDraggable: (n: FlowNode) => n.draggable ?? options.nodesDraggable ?? true, isSelectable: (n: FlowNode) => n.selectable ?? options.elementsSelectable ?? true,
-  } as unknown as Flow;
-  // The browser hasn't loaded the core yet, so it can't work out the view and the edges again. It keeps the server's.
-  return (
-    <div className="react-flow__renderer react-flow__still">
-      <div className="react-flow__viewport" style={{ transform: `translate(${x}px,${y}px) scale(${zoom})` }} suppressHydrationWarning>
-        <div className="react-flow__edges" suppressHydrationWarning dangerouslySetInnerHTML={{ __html: stillEdges(placed, edges, options, `still${id}`) }} />
-        <div className="react-flow__nodes">
-          {placed.map((item) => (
-            <NodeView key={item.node.id} flow={flow} item={item} types={types}
-              place={{ transform: `translate(${item.x}px,${item.y}px)`, zIndex: item.z, visibility: item.width && item.height ? undefined : 'hidden' }} />
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 /** Shows its children in the coordinates of the flow, over the nodes. */
 export function ViewportPortal({ children }: { children?: ReactNode }) {
   const flow = useFlow();
-  return flow && createPortal(children, flow.portalEl);
+  return flow && !isStill(flow) && createPortal(children, flow.portalEl);
 }
 
 /** Lets components outside `<BloodFlow>` use its hooks. Holds one flow. */
@@ -235,7 +212,9 @@ export function BloodFlow({
     <div role="application" {...rest} ref={root} className={['react-flow', given.forceColorMode, className].filter(Boolean).join(' ')} style={style} onClick={(ev) => { flow?.click(ev.nativeEvent); onClick?.(ev); }} onKeyDown={(ev) => { flow?.keydown(ev.nativeEvent); onKeyDown?.(ev); }}
       onDoubleClick={(ev) => { flow?.doubleClick(ev.nativeEvent); onDoubleClick?.(ev); }} onContextMenu={(ev) => { flow?.contextMenu(ev.nativeEvent); onContextMenu?.(ev); }}>
       <HolderContext value={inner}>
-        {still && !given.autoLayout && <Still nodes={allNodes} edges={allEdges} options={options} types={nodeTypes} />}
+        {still && <Still nodes={allNodes} edges={allEdges} options={options} edgeTypes={edgeTypes} Node={({ flow, item }) => (
+          <NodeView flow={flow} item={item} types={nodeTypes} place={{ transform: `translate(${item.x}px,${item.y}px)`, zIndex: item.z, visibility: item.width && item.height ? undefined : 'hidden' }} />
+        )} />}
         {flow && <Nodes flow={flow} types={nodeTypes} />}
         {flow && edgeTypes && <Edges flow={flow} types={edgeTypes} />}
         {flow && connectionLineComponent && <OwnConnectionLine flow={flow} Line={connectionLineComponent} style={given.connectionLineStyle} />}
@@ -250,6 +229,7 @@ export function BloodFlow({
     </div>
   );
 }
+export type * from './names';
 // React Flow's names, so that switching can be a change of import.
 export { BloodFlow as ReactFlow };
 export type { FlowEdge as Edge, FlowNode as Node, BloodFlowProps as ReactFlowProps };

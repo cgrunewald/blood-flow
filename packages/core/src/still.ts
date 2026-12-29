@@ -1,18 +1,21 @@
 /**
- * A diagram as it stands, without a document: for a page that is made on a server. The nodes' places are worked out in
- * JavaScript, so that a browser gets the same ones before the core has loaded. Edges need the core.
+ * A diagram as it stands, without a document: for a page that is made on a server. Without the core there are only nodes,
+ * where they were put.
  */
 import { getViewportForBounds, boundsOf } from './graph';
+import { NodeChangeset } from './changes';
 import type { Mounted } from './index';
+import { arrange } from './layout';
+import { type Route, routePath, routesOf } from './route';
 import { edgeAttributes, edgePath, type EdgeRules, MARKER_COLOR } from './svg';
 import type { Ends, Side } from './paths';
-import type { EdgeMarker, FlowEdge, FlowNode, FlowOptions, Viewport, XY } from './types';
+import type { DrawnEdge, EdgeMarker, FlowEdge, FlowNode, FlowOptions, Viewport, XY } from './types';
 import { coreIfLoaded } from './wasm';
 
 const SELECTED_Z = 1000;
 
 /** Every node that isn't hidden, with its absolute place. */
-export function placeNodes(nodes: FlowNode[], o: FlowOptions = {}): Mounted[] {
+function placeNodes(nodes: FlowNode[], o: FlowOptions = {}): Mounted[] {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const placed = new Map<string, Mounted | null>();
   const manual = o.zIndexMode === 'manual';
@@ -39,7 +42,7 @@ export function placeNodes(nodes: FlowNode[], o: FlowOptions = {}): Mounted[] {
 }
 
 /** The view a flow opens with. Fitting needs the core, and `width` and `height` in the options. */
-export function firstView(placed: Mounted[], o: FlowOptions): Viewport {
+function firstView(placed: Mounted[], o: FlowOptions): Viewport {
   const given = o.viewport ?? o.defaultViewport ?? { x: 0, y: 0, zoom: 1 };
   if (o.viewport || !o.fitView || !o.width || !o.height || !coreIfLoaded()) return given;
   const only = o.fitViewOptions?.nodes && new Set(o.fitViewOptions.nodes.map((n) => n.id));
@@ -62,12 +65,13 @@ const escape = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charC
 const BARE = /^(opacity|zIndex|fontWeight|lineHeight|strokeWidth|strokeOpacity|fillOpacity|strokeDashoffset|strokeMiterlimit)$/;
 const css = (style: Record<string, any> = {}) => Object.entries(style).filter(([, v]) => v !== undefined && v !== null)
   .map(([k, v]) => `${k.startsWith('--') ? k : k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}:${typeof v === 'number' && !BARE.test(k) ? `${v}px` : v}`).join(';');
-const tag = (name: string, attributes: Record<string, unknown>, inside = '') => `<${name}${Object.entries(attributes).map(([k, v]) => (v === undefined || v === '' ? '' : ` ${k}="${escape(v)}"`)).join('')}>${inside}</${name}>`;
+const tag = (name: string, attributes: Record<string, unknown>, inside = '') => `<${name}${Object.entries(attributes).map(([k, v]) => (v === undefined || v === '' || typeof v === 'function' ? '' : ` ${k}="${escape(v)}"`)).join('')}>${inside}</${name}>`;
 
-/** All edges as SVG text, or nothing while the core hasn't loaded. */
-export function stillEdges(placed: Mounted[], edges: FlowEdge[], o: FlowOptions, id: string): string {
+/** Edges as SVG text, and those that the host draws itself. Neither while the core hasn't loaded. */
+function stillEdges(placed: Mounted[], edges: FlowEdge[], o: FlowOptions, id: string, routes?: Map<string, Route>): { html: string; own: DrawnEdge[] } {
   const core = coreIfLoaded();
-  if (!core) return '';
+  const own: DrawnEdge[] = [];
+  if (!core) return { html: '', own };
   const at = new Map(placed.map((p) => [p.node.id, p]));
   const markers = new Map<string, string>();
   const marker = (m: EdgeMarker | string | undefined) => {
@@ -83,16 +87,18 @@ export function stillEdges(placed: Mounted[], edges: FlowEdge[], o: FlowOptions,
   const rules: EdgeRules = { own: () => false, selectable: (e) => e.selectable ?? o.elementsSelectable ?? true, focusable: () => false, reconnectable: () => false, radius: 0, description: '' };
   const manual = o.zIndexMode === 'manual';
   const lift = manual || o.elevateEdgesOnSelect === false ? 0 : 1;
-  const drawn = edges.map((given) => {
-    const e = o.defaultEdgeOptions ? { ...o.defaultEdgeOptions, ...given } : given;
+  const drawn = edges.map((e) => {
     const [s, t] = [at.get(e.source), at.get(e.target)];
     if (e.hidden || !s || !t || !s.width || !t.width) return '';
     const [[a, sourcePosition], [b, targetPosition]] = [joint(s, 'source', e.sourceHandle), joint(t, 'target', e.targetHandle)];
     const ends: Ends = { sourceX: a.x, sourceY: a.y, sourcePosition, targetX: b.x, targetY: b.y, targetPosition };
-    const [d, x, y] = edgePath(core[0], core[1], e.type, ends, e.pathOptions);
     const nodeZ = Math.max(...[s, t].map((n) => (n.node.parentId || (lift && n.node.selected) ? n.z : 0)));
     const z = (e.zIndex ?? 0) + (manual ? 0 : nodeZ + (lift && e.selected ? SELECTED_Z : 0));
-    const path = tag('path', { class: 'react-flow__edge-path', d, style: css(e.style), 'marker-start': marker(e.markerStart), 'marker-end': marker(e.markerEnd) });
+    const route = routes?.get(e.id);
+    const [markerStart, markerEnd] = [marker(e.markerStart), marker(e.markerEnd)];
+    if (o.ownEdgeTypes?.includes(e.type ?? 'default')) { own.push({ edge: e, ...ends, z, route, markerStart, markerEnd, reconnecting: false } as DrawnEdge); return ''; }
+    const [d, x, y] = route ? routePath(e.type, ends, route, e.pathOptions?.borderRadius) : edgePath(core[0], core[1], e.type, ends, e.pathOptions);
+    const path = tag('path', { class: 'react-flow__edge-path', d, style: css(e.style), 'marker-start': markerStart, 'marker-end': markerEnd });
     let label = '';
     if (e.label !== undefined && e.label !== '') {
       // Text can't be measured here, so the box behind it is a guess.
@@ -103,5 +109,26 @@ export function stillEdges(placed: Mounted[], edges: FlowEdge[], o: FlowOptions,
     }
     return tag('svg', { style: `z-index:${z}` }, tag('g', edgeAttributes(e, rules), path + label));
   }).join('');
-  return tag('svg', { class: 'react-flow__marker', 'aria-hidden': 'true' }, tag('defs', {}, [...markers.values()].join(''))) + drawn;
+  const html = tag('svg', { class: 'react-flow__marker', 'aria-hidden': 'true' }, tag('defs', {}, [...markers.values()].join(''))) + drawn;
+  return { html, own };
+}
+
+export interface StillPicture { nodes: FlowNode[]; placed: Mounted[]; edges: FlowEdge[]; view: Viewport; html: string; own: DrawnEdge[] }
+/** The whole picture. Nothing if it has to be arranged first and that can't be done here. */
+export function stillPicture(nodes: FlowNode[], given: FlowEdge[], o: FlowOptions, id: string): StillPicture | undefined {
+  const edges = o.defaultEdgeOptions ? given.map((e) => ({ ...o.defaultEdgeOptions, ...e })) : given;
+  let routes: Map<string, Route> | undefined;
+  if (o.autoLayout) {
+    const core = coreIfLoaded();
+    const groups = new Set(nodes.map((n) => n.parentId));
+    const sizeOf = (n: FlowNode) => ({ width: n.measured?.width ?? n.width ?? n.initialWidth ?? 0, height: n.measured?.height ?? n.height ?? n.initialHeight ?? 0 });
+    // Sizes that only a browser can find out decide where everything goes.
+    if (!core || nodes.some((n) => { const { width, height } = sizeOf(n); return !n.hidden && !groups.has(n.id) && (!width || !height); })) return undefined;
+    const settings = o.autoLayout === true ? {} : o.autoLayout;
+    const { changes, bends, places } = arrange(core[0], core[1], nodes, edges, sizeOf, settings, o.nodeOrigin);
+    nodes = new NodeChangeset(changes).applyTo(nodes);
+    routes = routesOf(edges, bends, places, settings.direction);
+  }
+  const placed = placeNodes(nodes, o);
+  return { nodes, placed, edges, view: firstView(placed, o), ...stillEdges(placed, edges, o, id, routes) };
 }

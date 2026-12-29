@@ -1,6 +1,6 @@
 import type { DrawnEdge, Flow, Mounted } from './index';
 import type { ResizeOptions } from './input';
-import { anchorAt, edgeAttributes, setAttributes, svg } from './svg';
+import { anchorAt, domAttributes, edgeAttributes, setAttributes, svg } from './svg';
 
 /**
  * Shows nodes without a framework. `render` fills the element when a node appears and again when the
@@ -25,6 +25,7 @@ export function renderNodes(flow: Flow, render: (el: HTMLElement, node: Mounted)
       const el = known?.el ?? document.createElement('div');
       el.className = nodeClass(flow, item);
       el.dataset.id = node.id;
+      if (known?.item.node !== node && (node.domAttributes || known?.item.node.domAttributes)) setAttributes(el, domAttributes(node.domAttributes));
       if (node.width !== undefined) el.style.width = `${node.width}px`;
       if (node.height !== undefined) el.style.height = `${node.height}px`;
       if (known?.item.node === node) {

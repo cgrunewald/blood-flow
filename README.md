@@ -11,7 +11,7 @@
 </div>
 
 > [!WARNING]
-> **blood-flow is early work and will change.** The packages aren't published, so use them from this repository. What behaves like React Flow is listed under [What works](#what-works), and so is [what's missing](#not-there-yet).
+> **blood-flow is early work and will change.** The packages aren't published, so use them from this repository. What behaves like React Flow is listed under [What works](#what-works), and so are [the differences](#compared-with-react-flow).
 
 blood-flow draws diagrams of nodes and edges. The core is written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly, and WebGPU draws the edges.
 
@@ -20,7 +20,7 @@ blood-flow draws diagrams of nodes and edges. The core is written in [Blood](htt
 - **Familiar.** Props, node and edge fields and CSS classes use React Flow's names. Trying it on existing code can start with changing the import.
 - **Your components are the nodes.** Any React component works, including forms, lists and nodes with hundreds of elements.
 - **React is optional.** The same core runs in plain JavaScript and in `ui`, Blood's own UI framework.
-- **Checked against the original.** 17 kinds of diagram and 180 interaction sequences run in both libraries with the same input, and the results are equal.
+- **Checked against the original.** 17 kinds of diagram and 189 interaction sequences run in both libraries with the same input, and the results are equal.
 
 ![A cloud diagram with groups inside groups](docs/nested.png)
 
@@ -241,7 +241,7 @@ flow.fitView();
 
 ### On a server
 
-`<BloodFlow>` renders to HTML with React's server functions: the nodes, and the edges between them as SVG. In the browser the same picture stays up until the live diagram takes over.
+`<BloodFlow>` renders to HTML with React's server functions: nodes and edges, your own types of both, arranged by `autoLayout` if you use it. In the browser the same picture stays up until the live diagram takes over.
 
 ```tsx
 import { ready } from '@blood-flow/core';
@@ -250,7 +250,7 @@ await ready();   // once, before the first render: it loads the core that works 
 renderToString(<BloodFlow nodes={nodes} edges={edges} width={800} height={500} fitView />);
 ```
 
-A server can't measure, so give nodes a `width` and `height`, and `handles` if their edges should show. `fitView` needs the diagram's own `width` and `height`. If your server code is bundled, tell `ready` where the core is: `ready(import.meta.resolve('@blood-flow/core/core.wasm'))`. With `autoLayout` nothing is drawn on the server; call `layout()` there and pass on the nodes it returns.
+A server can't measure, so give nodes a `width` and `height`, and `handles` if their edges should show. `fitView` needs the diagram's own `width` and `height`. If your server code is bundled, tell `ready` where the core is: `ready(import.meta.resolve('@blood-flow/core/core.wasm'))`. With `autoLayout`, every node that isn't a group needs a `width` and `height`, or the picture is left to the browser. Hooks such as `useInternalNode` and `useNodes` work in your nodes and edges there too.
 
 ### In Blood's own UI
 
@@ -279,7 +279,7 @@ match s.canvas.on(ev, mut cmds, |ev: bf.view.Event| -> Msg { .Flow { ev } }) {
 
 ![The same app in a desktop window on Linux](docs/native-window.png)
 
-[examples/desktop](examples/desktop) opens the same app in a window of its own, with no browser. It has been run on Linux with Wayland. It needs [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases) v29 in `/usr/local`; then `blood build bf.desktop -o blood-flow` in that folder makes the program. (The picture comes from a build with wgpu-native in another place, made inside a checkout of Blood, because Blood 0.0.25 refuses other places for packages from outside.)
+[examples/desktop](examples/desktop) opens the same app in a window of its own, with no browser. It has been run on Linux with Wayland. It needs [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases) v29 in `/usr/local`; then `blood build bf.desktop -o blood-flow` in that folder makes the program.
 
 ## What works
 
@@ -289,14 +289,14 @@ match s.canvas.on(ev, mut cmds, |ev: bf.view.Event| -> Msg { .Flow { ev } }) {
 - **Input:** mouse, wheel, touch and keyboard; box, Shift and Ctrl selection; holding Space to pan; reaching nodes and edges with Tab; every key can be changed.
 - **From code:** `useReactFlow`, `ReactFlowProvider` and the hooks for nodes, edges, connections, selection, viewport and keys; React Flow's stores (`useNodesStore`, `useReactFlowStoreApi` and the others) with `useShallow`, and its experimental change middleware; `defaultNodes` and `defaultEdges`.
 
-### Not there yet
+### Compared with React Flow
 
-Compared with React Flow 13.1.0:
+Every function, component, hook and type that React Flow 13.1.0 exports has the same name here, and so do its props and the fields of nodes and edges. `node conformance/names.mjs` compares them. The differences:
 
-- In the stores, `pubSub` and `updateConnection` are missing, and a click-made connection can be cancelled there but not started.
-- On a server, edges of your own types are drawn as plain curves until the browser takes over.
-
-There is one deliberate difference: `onInit` and `useReactFlow` give an object with React Flow's methods, plus `flow` for what only blood-flow has.
+- `onInit` and `useReactFlow` give an object with React Flow's methods, plus `flow` for what only blood-flow has.
+- Handlers get the browser's own events, not React's.
+- `<MiniMap>` takes its own options, `className` and `style`, but no other attributes of a `div`.
+- In the options store, the fields that only React Flow's own components use are left out, such as `fitViewQueued`. `onError` is taken but never called.
 
 ## How it is tested
 
@@ -307,7 +307,8 @@ React Flow 13.1.0 is the reference. The same page runs once with each library, r
 | **17 kinds of diagram**: fit, drag a node, drag a container, zoom, pan, click an edge, delete a node, delete a container | All equal: node places, sizes and stacking, edge paths, arrowheads, labels, viewport, selection |
 | **Very detailed nodes**, 110 elements each, 12 steps: buttons, typing, lists, drag handles, sections that open, leaving the screen and coming back, tabbing | All equal |
 | **71 interaction sequences**: dragging, selecting, connecting, deleting, touch | All equal, with SVG edges and with WebGPU edges |
-| **109 more** for your own edges, resizing, reconnecting, keys and focus, background, minimap, controls, toolbars, stores and the hooks | All equal, with SVG edges and with WebGPU edges |
+| **118 more** for your own edges, resizing, reconnecting, keys and focus, background, minimap, controls, toolbars, stores and the hooks | All equal, with SVG edges and with WebGPU edges |
+| **Names**: what React Flow exports, its props and its nodes' and edges' fields | All here |
 | **Server rendering**: what the server sends, and the browser taking over | Same nodes and edges, no blank frame |
 | **48 automatic layouts** on screen: four directions, three edge types, groups, loops and labels | No overlaps, everything inside its group, and no edge crosses a node |
 | **Random geometry**: 40,000 each of curves, straight lines, stepped lines, fits and resizes | All equal |
@@ -405,6 +406,7 @@ node conformance/features.mjs           # edges of your own, resizing, extras, h
 node conformance/autolayout.mjs         # automatic layout on screen; --gpu
 node conformance/geometry.mjs           # paths and rectangles against @xyflow/system
 node conformance/vanilla.mjs            # without React
+node conformance/names.mjs              # everything that React Flow exports
 node conformance/server.mjs             # rendering on a server, and taking over in the browser
 sh scripts/build-native.sh && node conformance/native.mjs   # the all-Blood app
 

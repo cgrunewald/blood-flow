@@ -55,7 +55,9 @@ export class Input {
   private userBox = document.createElement('div');
   private line = svg('path', 'react-flow__connection-path');
   private connectionListeners = new Set<() => void>();
-  private clickStart?: { el: HTMLElement; from: HandleRef };
+  private clickStart?: { el?: HTMLElement; from: HandleRef };
+  /** Undoes what `show` has done. */
+  private hide?: () => void;
   private hover?: PointerEvent;
   private wheelEnd = 0;
   private loop = 0;
@@ -108,6 +110,7 @@ export class Input {
   /** Ends a connection being dragged as if the pointer had been lost. */
   cancelConnection() {
     if (!this.connection) return;
+    if (this.hide) { this.hide(); return this.publish(null); }
     const g = this.gesture;
     this.gesture = undefined;
     g?.cancel(new PointerEvent('pointercancel'));
@@ -444,9 +447,9 @@ export class Input {
     return { connection, to, valid };
   }
 
-  private report(connection: Connection, own: Element) {
+  private report(connection: Connection, own?: Element) {
     this.flow.options.onConnect?.({ ...this.flow.options.defaultEdgeOptions, ...connection });
-    this.flow.handleOptions.get(own)?.onConnect?.(connection);
+    if (own) this.flow.handleOptions.get(own)?.onConnect?.(connection);
   }
 
   /** Which end of an SVG edge `target` is the anchor of. */
@@ -512,12 +515,11 @@ export class Input {
     };
     const begin = () => {
       started = true;
+      this.hide?.();
       handle?.classList.add('connectingfrom');
       f.container.classList.add('connecting');
       if (moved) f.liftEdge(moved.edge.id, moved.onGpu);
-      if (!f.options.ownConnectionLine) f.overlay.append(this.line);
-      this.line.removeAttribute('style');
-      if (f.options.connectionLineStyle) dress(this.line, f.options.connectionLineStyle);
+      this.showLine();
       if (moved) f.options.onReconnectStart?.(ev, moved.edge, type);
       f.options.onConnectStart?.(ev, { nodeId: from.nodeId, handleId: from.id, handleType: type });
       this.startLoop(() => {
@@ -589,6 +591,41 @@ export class Input {
     };
   }
 
+  private showLine() {
+    const { ownConnectionLine, connectionLineStyle } = this.flow.options;
+    if (!ownConnectionLine) this.flow.overlay.append(this.line);
+    this.line.removeAttribute('style');
+    if (connectionLineStyle) dress(this.line, connectionLineStyle);
+  }
+  /** The element of a handle, if its node is on screen. */
+  private elementOf(h: { nodeId: string; id?: string | null; type: HandleType } | null) {
+    return h ? [...(this.flow.element(h.nodeId)?.querySelectorAll<HTMLElement>(HANDLE) ?? [])].find((el) => el.classList.contains(h.type) && (el.dataset.handleid || null) === (h.id ?? null)) : undefined;
+  }
+  /** Shows a connection that code is making. */
+  show(state: ConnectionState | null, inFlow: boolean) {
+    const f = this.flow;
+    if (!state?.inProgress) return this.cancelConnection();
+    this.hide?.();
+    const [from, to] = [this.elementOf(state.fromHandle), this.elementOf(state.toHandle)];
+    from?.classList.add('connectingfrom');
+    to?.classList.add('connectingto');
+    to?.classList.toggle('valid', !!state.isValid);
+    if (f.options.nodesConnectable !== false) this.showLine();
+    const place = () => {
+      const { x, y, zoom } = f.getViewport();
+      this.publish(inFlow ? state : { ...state, to: { x: (state.to.x - x) / zoom, y: (state.to.y - y) / zoom } });
+    };
+    const off = inFlow ? undefined : f.subscribeViewport(place);
+    this.hide = () => {
+      this.hide = undefined;
+      off?.();
+      from?.classList.remove('connectingfrom');
+      to?.classList.remove('connectingto', 'valid');
+      this.line.remove();
+    };
+    place();
+  }
+
   private publish(state: ConnectionState | null) {
     this.connection = state;
     if (state) {
@@ -625,9 +662,16 @@ export class Input {
       to: { x: r.to.x, y: r.to.y }, toHandle: r.to, toPosition: r.to.position, toNode: this.flow.getInternalNode(r.to.nodeId) ?? null, pointer: this.flow.screenToFlowPosition({ x: ev.clientX, y: ev.clientY }),
     });
   }
+  startClick(h: NonNullable<Interaction['connectionClickStartHandle']>) {
+    this.clickStart?.el?.classList.remove('clickconnecting');
+    const el = this.elementOf(h);
+    el?.classList.add('clickconnecting');
+    this.clickStart = { el, from: el ? this.describe(el) : { nodeId: h.nodeId, id: h.id ?? null, type: h.type, position: h.type === 'source' ? 'bottom' : 'top', x: 0, y: 0 } };
+    this.set({ connectionClickStartHandle: h });
+  }
   clearClickStart() {
     this.set({ connectionClickStartHandle: null });
-    this.clickStart?.el.classList.remove('clickconnecting');
+    this.clickStart?.el?.classList.remove('clickconnecting');
     this.clickStart = undefined;
   }
 

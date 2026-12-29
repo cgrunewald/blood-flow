@@ -50,15 +50,28 @@ export const anchorAt = (at: Ends, end: 'source' | 'target', r: number) => {
 };
 
 /** The attributes of an edge's group. */
-export function edgeAttributes(e: FlowEdge, rules: EdgeRules): Record<string, string | undefined> {
+export function edgeAttributes(e: FlowEdge, rules: EdgeRules): Record<string, any> {
   const focusable = rules.focusable(e);
   return {
     class: edgeClass(e, rules.selectable(e)), 'data-id': e.id, tabindex: focusable ? '0' : undefined, role: e.ariaRole ?? (focusable ? 'group' : 'img'),
-    'aria-roledescription': 'edge', 'aria-label': edgeLabel(e), 'aria-describedby': focusable ? rules.description : undefined,
+    'aria-roledescription': 'edge', 'aria-label': edgeLabel(e), 'aria-describedby': focusable ? rules.description : undefined, ...domAttributes(e.domAttributes),
   };
 }
-export function setAttributes(el: Element, attributes: Record<string, string | undefined>) {
-  for (const [name, value] of Object.entries(attributes)) if (value === undefined) el.removeAttribute(name); else el.setAttribute(name, value);
+const NATIVE: Record<string, string> = { ondoubleclick: 'ondblclick', classname: 'class' };
+/** React's names for attributes and handlers, turned into the ones that elements have. */
+export const domAttributes = (given: Record<string, any> = {}) => Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined && v !== null && v !== false)
+  .map(([k, v]) => { const name = k.toLowerCase(); return [NATIVE[name] ?? name, v]; }));
+const handled = new WeakMap<Element, Set<string>>();
+/** Replaces all attributes that were set this way before. A function becomes a handler. */
+export function setAttributes(el: Element, attributes: Record<string, any>) {
+  const now = new Set(Object.keys(attributes));
+  for (const name of handled.get(el) ?? []) if (!now.has(name)) { if (name.startsWith('on')) (el as any)[name] = null; el.removeAttribute(name); }
+  handled.set(el, now);
+  for (const [name, value] of Object.entries(attributes)) {
+    if (typeof value === 'function') (el as any)[name] = value;
+    else if (value === undefined) el.removeAttribute(name);
+    else el.setAttribute(name, value);
+  }
 }
 
 interface Item { anchors?: { source?: SVGCircleElement; target?: SVGCircleElement }; svg: SVGSVGElement; group: SVGGElement; path: SVGPathElement; hit: SVGPathElement; label?: { el: SVGGElement; width: number; height: number }; edge?: FlowEdge; key: string; route?: Route }

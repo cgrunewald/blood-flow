@@ -3,7 +3,7 @@ import { EdgeRenderer } from './gpu';
 import { boundsOf, getViewportForBounds, type Rect } from './graph';
 import { createInstance, type FlowInstance } from './instance';
 import { Input, type ResizeOptions } from './input';
-import { type Piece, pieceDistance, type Place, type Route, routePieces } from './route';
+import { type Piece, pieceDistance, type Place, type Route, routePieces, routesOf } from './route';
 import { arrange, type Bends, type LayoutOptions } from './layout';
 import type { Ends } from './paths';
 import { dress, MARKER_COLOR, SIDES, SvgEdges, svg } from './svg';
@@ -13,7 +13,7 @@ import { type Exports, loadCore, Scratch } from './wasm';
 
 export * from './changes';
 export * from './types';
-export type { Ends, PathResult, Side } from './paths';
+export type { Ends, PathResult, Side, SmoothStepParams } from './paths';
 export { createHandle, createResizer, RESIZE_CORNERS, RESIZE_LINES, nodeClass, renderEdges, renderNodes } from './dom';
 export * from './extras';
 export * from './graph';
@@ -22,7 +22,7 @@ export { isMac, isTyping, type KeyCode, Keys } from './keys';
 export type { Bends, LayoutDirection, LayoutOptions } from './layout';
 export type { ResizeOptions, ResizeParams } from './input';
 export { type Place, type Route, routePath as getRoutedPath } from './route';
-export { firstView, placeNodes, stillEdges } from './still';
+export { stillPicture, type StillPicture } from './still';
 export { anchorAt, edgeClass, edgeLabel } from './svg';
 
 /** Nodes this many pixels outside the pane stay mounted, so short pans change no DOM. */
@@ -334,6 +334,13 @@ export class Flow {
   cancelConnection() { this.input.cancelConnection(); }
   /** Forgets the first of two handles that are connected by clicking. */
   cancelClickConnection() { this.input.clearClickStart(); }
+  /** Starts a connection that a click on another handle completes, as if the user had clicked this one. */
+  startClickConnection(from: NonNullable<Interaction['connectionClickStartHandle']>) { this.input.startClick(from); }
+  /**
+   * Shows a connection that code is making. `to` is a place in the pane, and stays there when the view moves; with
+   * `inFlow` it is a place in the flow. `null` takes the connection away.
+   */
+  showConnection(connection: ConnectionState | null, { inFlow = false } = {}) { this.input.show(connection, inFlow); }
 
   /** Change the changes that come from dragging, from arrow keys and from code, before they are reported. */
   readonly nodeMiddleware = new Map<unknown, ChangeMiddleware<NodeChange>>();
@@ -408,6 +415,11 @@ export class Flow {
   /** Whether every node that isn't hidden has a size. False without nodes. */
   nodesInitialized({ includeHiddenNodes = false } = {}) {
     return this.nodes.length > 0 && this.nodes.every((n) => { const s = this.sizeOf(n); return (n.hidden && !includeHiddenNodes) || (s.width > 0 && s.height > 0); });
+  }
+
+  /** The same, except that a group may lack a size: a layout fits it around what is in it. */
+  private sized() {
+    return this.nodes.every((n) => { const s = this.sizeOf(n); return n.hidden || (s.width > 0 && s.height > 0) || this.nodes.some((c) => c.parentId === n.id); });
   }
 
   /** The box around these nodes, or around all that aren't hidden. */
@@ -797,7 +809,7 @@ export class Flow {
       const mixed = start && end && (start ^ end) & OWN_COLOR;
       const head = start < 0 || end < 0 || mixed ? 0 : ((start & 3) << 12) | ((end & 3) << 14) | ((start | end) & OWN_COLOR);
       heads |= head;
-      const host = start < 0 || end < 0 || mixed || kind > 1 || KINDS[e.type ?? 'default'] === undefined || e.pathOptions || e.interactionWidth !== undefined || e.animated || e.label !== undefined || e.className || (s && Object.keys(s).some((k) => !GPU_STYLES.has(k)));
+      const host = start < 0 || end < 0 || mixed || kind > 1 || KINDS[e.type ?? 'default'] === undefined || e.pathOptions || e.interactionWidth !== undefined || e.animated || e.label !== undefined || e.className || e.domAttributes || (s && Object.keys(s).some((k) => !GPU_STYLES.has(k)));
       if (host || e.selected || e.zIndex || this.getNode(e.source)!.parentId || this.getNode(e.target)!.parentId) this.anyHostDrawn = true;
       else this.gpuEdges = true;
       rows[o] = this.slots.get(e.source)!;
@@ -1082,17 +1094,7 @@ export class Flow {
     this.lastBends = bends;
     const had = this.routes.size;
     this.routes.clear();
-    const upright = direction === 'down' || direction === 'up';
-    for (const e of this.edges) {
-      const [source, target] = [places.get(e.source), places.get(e.target)];
-      if (!source || !target || e.source === e.target) continue;
-      const [a, b] = direction === 'down' || direction === 'right' ? [target, source] : [source, target];
-      const back = upright ? a.y + a.height <= b.y : a.x + a.width <= b.x;
-      const points = bends[e.id] ?? (back ? [] : undefined);
-      if (!points) continue;
-      const given = { points, upright, source, target };
-      this.routes.set(e.id, { given, now: given, dx: 0, dy: 0 });
-    }
+    for (const [id, given] of routesOf(this.edges, bends, places, direction)) this.routes.set(id, { given, now: given, dx: 0, dy: 0 });
     if (had || this.routes.size) this.refreshEdges();
   }
   /** The way that an edge takes, as long as its nodes are where they were put, or have moved together. */
@@ -1146,7 +1148,7 @@ export class Flow {
 
   private autoLayout() {
     const o = this.options.autoLayout;
-    if (!o || !this.layoutDue || this.awaiting || !this.nodes.length || !this.nodesInitialized() || this.nodes.some((n) => n.dragging || n.resizing)) return;
+    if (!o || !this.layoutDue || this.awaiting || !this.nodes.length || !this.sized() || this.nodes.some((n) => n.dragging || n.resizing)) return;
     this.layoutDue = false;
     const settings = o === true ? {} : o;
     const { changes, bends, places } = arrange(this.e, this.scratch, this.nodes, this.edges.map(this.withDefaults), this.sizeOf, settings, this.options.nodeOrigin);
@@ -1358,7 +1360,7 @@ export class Flow {
 
   private wake() {
     if (!this.waiters.length) return;
-    const ready = !this.awaiting && (!this.nodes.length || this.nodesInitialized());
+    const ready = !this.awaiting && this.sized();
     // Nodes that never get a size, say in a pane that isn't shown, mustn't hold things up for ever.
     this.waiters = this.waiters.filter((w) => { if (--w.frames > 0 || (!ready && w.frames > -60)) return true; w.done(); return false; });
     if (this.waiters.length) this.invalidate();

@@ -51,24 +51,24 @@ export function useConnection<T>(select?: (connection: ConnectionState | NoConne
 
 export function useNodes<N extends FlowNode = FlowNode>(): N[] {
   const flow = useFlow();
-  return useSyncExternalStore(flow?.subscribeNodes ?? none, () => flow?.getNodes() ?? NOTHING, () => NOTHING) as N[];
+  return useSyncExternalStore(flow?.subscribeNodes ?? none, () => flow?.getNodes() ?? NOTHING, () => flow?.getNodes() ?? NOTHING) as N[];
 }
 export function useEdges<E extends FlowEdge = FlowEdge>(): E[] {
   const flow = useFlow();
-  return useSyncExternalStore(flow?.subscribeEdges ?? none, () => flow?.getEdges() ?? NOTHING, () => NOTHING) as E[];
+  return useSyncExternalStore(flow?.subscribeEdges ?? none, () => flow?.getEdges() ?? NOTHING, () => flow?.getEdges() ?? NOTHING) as E[];
 }
 export function useNode<N extends FlowNode = FlowNode>(id: string): N | undefined {
   const flow = useFlow();
-  return useSyncExternalStore(flow?.subscribeNodes ?? none, () => flow?.getNode(id), () => undefined) as N | undefined;
+  return useSyncExternalStore(flow?.subscribeNodes ?? none, () => flow?.getNode(id), () => flow?.getNode(id)) as N | undefined;
 }
 export function useEdge<E extends FlowEdge = FlowEdge>(id: string): E | undefined {
   const flow = useFlow();
-  return useSyncExternalStore(flow?.subscribeEdges ?? none, () => flow?.getEdge(id), () => undefined) as E | undefined;
+  return useSyncExternalStore(flow?.subscribeEdges ?? none, () => flow?.getEdge(id), () => flow?.getEdge(id)) as E | undefined;
 }
 /** A node with its absolute position, size and handles. */
 export function useInternalNode<N extends FlowNode = FlowNode>(id: string): InternalNode<N> | undefined {
   const flow = useFlow();
-  return useSyncExternalStore(flow?.subscribeNodes ?? none, () => flow?.getInternalNode(id), () => undefined) as InternalNode<N> | undefined;
+  return useSyncExternalStore(flow?.subscribeNodes ?? none, () => flow?.getInternalNode(id), () => flow?.getInternalNode(id)) as InternalNode<N> | undefined;
 }
 export function useInternalNodes<N extends FlowNode = FlowNode>(ids: readonly string[]): InternalNode<N>[] {
   const flow = useFlow();
@@ -124,7 +124,7 @@ export function useNodeConnections({ id, handleType, handleId, onConnect, onDisc
 /** Whether every node has been measured. False while there are none. */
 export function useNodesInitialized(options?: { includeHiddenNodes?: boolean }): boolean {
   const flow = useFlow();
-  return useSyncExternalStore(flow?.subscribeNodes ?? none, () => flow?.nodesInitialized(options) ?? false, () => false);
+  return useSyncExternalStore(flow?.subscribeNodes ?? none, () => flow?.nodesInitialized(options) ?? false, () => flow?.nodesInitialized(options) ?? false);
 }
 
 /** Calls `onChange` with the selected nodes and edges whenever they change. Wrap it in `useCallback`. */

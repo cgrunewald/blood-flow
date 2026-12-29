@@ -8,6 +8,7 @@ import type {
 import { LABELS } from '@blood-flow/core';
 import type { Holder } from './context';
 import type { NoConnection } from './hooks';
+import { PubSub } from './pub-sub';
 
 /** The part of a Zustand store that reading and writing need. */
 export interface StoreApi<T> {
@@ -41,14 +42,15 @@ export interface ReactFlowActions {
   setTranslateExtent(extent: Extent): void;
   setNodeExtent(extent: Extent): void;
   cancelConnection(): void;
-  updateConnectionClickStart(handle: null): void;
+  updateConnection(connection: ConnectionState | NoConnection): void;
+  updateConnectionClickStart(handle: Interaction['connectionClickStartHandle']): void;
   panBy(delta: { x: number; y: number }): Promise<boolean>;
   setCenter(x: number, y: number, options?: Move & { zoom?: number }): Promise<boolean>;
   reset(): void;
 }
 export type ReactFlowState = FlowOptions & typeof DEFAULTS & ReactFlowActions & Pick<Interaction, 'nodesSelectionActive' | 'userSelectionActive' | 'multiSelectionActive'> & {
   rfId: string; domNode: HTMLElement | null; ariaLiveMessage: string; ariaLabelConfig: Labels; hasDefaultNodes: boolean; hasDefaultEdges: boolean;
-  panZoom: PanZoom | null;
+  panZoom: PanZoom | null; pubSub: PubSub;
 };
 export interface PanZoom {
   getViewport(): Viewport;
@@ -124,6 +126,7 @@ export function createStores(holder: Holder): ReactFlowStoreApi {
     emitNodeChanges(select(nodes, new Set()));
     emitEdgeChanges(select(edges, new Set()));
   });
+  const pubSub = new PubSub(holder);
   const actions: ReactFlowActions = {
     setNodes: on((f, nodes) => f.setNodes(nodes)),
     setEdges: on((f, edges) => f.setEdges(edges)),
@@ -147,10 +150,11 @@ export function createStores(holder: Holder): ReactFlowStoreApi {
     setTranslateExtent: on((f, translateExtent) => f.override({ translateExtent })),
     setNodeExtent: on((f, nodeExtent) => f.override({ nodeExtent })),
     cancelConnection: on((f) => f.cancelConnection()),
-    updateConnectionClickStart: on((f) => f.cancelClickConnection()),
+    updateConnection: on((f, c) => f.showConnection(c.inProgress ? c : null)),
+    updateConnectionClickStart: on((f, handle) => (handle ? f.startClickConnection(handle) : f.cancelClickConnection())),
     panBy: ({ x, y }) => move((f) => { const v = f.getViewport(); return f.setViewport({ x: v.x + x, y: v.y + y, zoom: v.zoom }); }),
     setCenter: (x, y, o) => move((f) => f.setCenter(x, y, o)),
-    reset: on((f) => { f.setNodes([]); f.setEdges([]); void f.setViewport({ x: 0, y: 0, zoom: 1 }); }),
+    reset: on((f) => { f.setNodes([]); f.setEdges([]); void f.setViewport({ x: 0, y: 0, zoom: 1 }); f.cancelConnection(); f.cancelClickConnection(); pubSub.reset(); }),
   };
   /** What was set that isn't an option of ours. */
   let extra: Record<string, unknown> = {};
@@ -163,7 +167,7 @@ export function createStores(holder: Holder): ReactFlowStoreApi {
       const [f, i] = [now(), interaction()];
       const given = Object.fromEntries(Object.entries(f?.options ?? {}).filter(([, v]) => v !== undefined));
       return {
-        ...DEFAULTS, ...given, ...actions, rfId: f?.container.id || '1', domNode: f?.container ?? null, panZoom: f && panZoomOf(f), ariaLiveMessage: f?.announced ?? '', ariaLabelConfig: f?.labels ?? LABELS,
+        ...DEFAULTS, ...given, ...actions, pubSub, rfId: f?.container?.id || '1', domNode: f?.container ?? null, panZoom: f && panZoomOf(f), ariaLiveMessage: f?.announced ?? '', ariaLabelConfig: f?.labels ?? LABELS,
         hasDefaultNodes: holder.keeps.nodes, hasDefaultEdges: holder.keeps.edges,
         nodesSelectionActive: i.nodesSelectionActive, userSelectionActive: i.userSelectionActive, multiSelectionActive: i.multiSelectionActive, ...extra,
       } as ReactFlowState;
@@ -184,7 +188,10 @@ export function createStores(holder: Holder): ReactFlowStoreApi {
     }, (f, fn) => [f.subscribeViewport(fn), f.subscribeInteraction(fn)], (f, { transform }) => { if (transform) void f.setViewport({ x: transform[0], y: transform[1], zoom: transform[2] }); }),
     connectionStore: store<ConnectionStore>(() => [now()?.getConnection(), interaction().connectionClickStartHandle],
       () => ({ connection: now()?.getConnection() ?? IDLE, connectionClickStartHandle: interaction().connectionClickStartHandle }),
-      (f, fn) => [f.subscribeConnection(fn), f.subscribeInteraction(fn)], (f, p) => { if (p.connection && !p.connection.inProgress) f.cancelConnection(); if (p.connectionClickStartHandle === null) f.cancelClickConnection(); }),
+      (f, fn) => [f.subscribeConnection(fn), f.subscribeInteraction(fn)], (f, p) => {
+        if (p.connection) f.showConnection(p.connection.inProgress ? p.connection : null, { inFlow: true });
+        if (p.connectionClickStartHandle !== undefined) actions.updateConnectionClickStart(p.connectionClickStartHandle);
+      }),
     nodesStore: store<NodesStore>(() => [now(), now()?.getNodes(), now()?.nodesVersion], () => {
       const f = now();
       const nodes = f?.getNodes() ?? [];

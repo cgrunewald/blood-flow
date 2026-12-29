@@ -30,6 +30,12 @@ const onMap = (fx, fy, tx, ty) => async (p) => {
 const still = (p) => p.waitForTimeout(350);
 
 const A = [90, 60], B = [290, 60];
+/** Which handles are marked as part of a connection. */
+const MARKED = '[...document.querySelectorAll(".react-flow__handle")].flatMap((h) => ["connectingfrom", "connectingto", "clickconnecting"].filter((c) => h.classList.contains(c)).map((c) => `${h.dataset.nodeid} ${h.dataset.handleid} ${c}`)).sort()';
+const MADE = '(() => { const n = it.getInternalNode("a"); const h = n.internals.handleBounds.source[0]; return { inProgress: true, isValid: null, from: { x: 90, y: 80 }, fromHandle: h, fromPosition: h.position, fromNode: n, to: { x: 400, y: 200 }, toHandle: null, toPosition: "top", toNode: null, pointer: { x: 400, y: 200 } }; })()';
+const LINE = '(await new Promise((r) => setTimeout(r, 60)), (({ inProgress, isValid, to }) => [inProgress, isValid, to && [Math.round(to.x), Math.round(to.y)]])(get("connection").connection).concat(document.querySelector(".react-flow__connection-path")?.getAttribute("d").match(/-?[\\d.]+/g).map(Math.round) ?? "no line"))';
+const WORN = '[".react-flow__node[data-id=a]", ".react-flow__edge[data-id=ab]", ".react-flow__edge[data-id=bc]"].map((c) => { const e = document.querySelector(c); return ["title", "data-mine", "aria-label", "role"].map((k) => e.getAttribute(k)); })';
+const HEAR = '(window.heard = new Set(), window.unhear = [...it.getNodes().map((n) => get("options").pubSub.subscribeToNode(n.id, () => heard.add(`node ${n.id}`))), ...it.getEdges().map((e) => get("options").pubSub.subscribeToEdge(e.id, () => heard.add(`edge ${e.id}`))), ...["a", "b"].flatMap((nodeId) => ["source", "target"].map((type) => get("options").pubSub.subscribeToConnectionForHandle({ nodeId, id: null, type }, () => heard.add(`handle ${nodeId} ${type}`))))], null)';
 const resize = (id, more) => ({ options: { only: id, ...more } });
 const cases = {
   'as it starts': [],
@@ -151,6 +157,21 @@ const cases = {
   ],
   'stores: write options': [run('(stores.optionsStore.setState({ nodesDraggable: false, elementsSelectable: false }), null)'), drag(A, [150, 130]), click(...B), { options: { panOnDrag: false } }],
   'stores: hide the selection': [drag([20, 15], [600, 160], { key: 'Shift' }), run('(stores.optionsStore.setState({ nodesSelectionActive: false }), null)'), run('!!document.querySelector(".react-flow__nodesselection-rect")'), { options: { autoPanOnSelection: false } }],
+  'stores: start a connection by clicks': [run('(get("options").updateConnectionClickStart({ nodeId: "a", type: "source", id: null }), null)'), run('get("connection").connectionClickStartHandle'), run(MARKED), click(490, 80), run('get("connection").connectionClickStartHandle'), run(MARKED)],
+  'stores: start one by writing, and give it up': [run('(stores.connectionStore.setState({ connectionClickStartHandle: { nodeId: "a", type: "source", id: null } }), null)'), run('(get("options").updateConnectionClickStart(null), null)'), run('get("connection").connectionClickStartHandle'), click(490, 80), run('get("connection").connectionClickStartHandle')],
+  'stores: show a connection': [
+    run('it.setViewport({ x: 10, y: 20, zoom: 1.5 })'), run(`(get("options").updateConnection(${MADE}), null)`), run(LINE), run(MARKED),
+    run('it.setViewport({ x: 60, y: 20, zoom: 1 })'), run(LINE), run('(get("options").cancelConnection(), null)'), run(LINE), run(MARKED),
+  ],
+  'stores: show one, then make one by hand': [run(`(get("options").updateConnection(${MADE}), null)`), drag([90, 80], [490, 80], { keep: true }), run(LINE), run(MARKED), (p) => p.mouse.up(), run(LINE), run(MARKED)],
+  'stores: write a connection': [run('it.setViewport({ x: 10, y: 20, zoom: 1.5 })'), run(`(stores.connectionStore.setState({ connection: ${MADE} }), null)`), run(LINE)],
+  'stores: hear of single nodes': [run(HEAR), drag(A, [150, 130]), run('[...window.heard].sort()'), run('(window.heard.clear(), it.updateNodeData("b", { more: 1 }), null)'), run('[...window.heard].sort()'), run('(window.heard.clear(), it.setEdges((es) => es.map((e) => (e.id === "ab" ? { ...e, animated: true } : e))), null)'), run('[...window.heard].sort()')],
+  'stores: hear of handles': [run(HEAR), click(90, 80), run('[...window.heard].sort()'), run('(window.heard.clear(), get("options").updateConnectionClickStart(null), null)'), run('[...window.heard].sort()'), run('(window.heard.clear(), null)'), drag([90, 80], [490, 80], { keep: true }), run('[...window.heard].sort()')],
+  'stores: tell and stop listening': [run(HEAR), run('(get("options").pubSub.publishNodes(new Set(["a"])), get("options").pubSub.publishEdges(new Set(["ab", "none"])), null)'), run('[...window.heard].sort()'), run('(window.heard.clear(), window.unhear.forEach((f) => f()), get("options").pubSub.reset(), null)'), drag(A, [150, 130]), run('[...window.heard]')],
+  'attributes of your own': [
+    run('(it.updateNode("a", { ariaRole: "figure", domAttributes: DRESS }), ["ab", "bc"].forEach((id) => it.updateEdge(id, { domAttributes: DRESS })), null)'.replaceAll('DRESS', '{ title: "mine", "data-mine": 1, "aria-label": "own", onPointerDown: () => log.push(["own handler"]) }')),
+    run(WORN), (p) => p.mouse.dblclick(...A), (p) => p.mouse.dblclick(320, 95), run('(it.updateNode("a", { domAttributes: undefined }), ["ab", "bc"].forEach((id) => it.updateEdge(id, { domAttributes: {} })), null)'), run(WORN), (p) => p.mouse.dblclick(...A), (p) => p.mouse.dblclick(320, 95), { options: { zoomOnDoubleClick: false } },
+  ],
   'stores: listen': [run('(window.heard = 0, stores.viewportStore.subscribe((s, was) => { if (s.transform !== was.transform) window.heard = [s.transform[0], was.transform[0]]; }), null)'), run('it.setViewport({ x: 5, y: 6, zoom: 1 })'), run('window.heard')],
   'changes on their way': [drag(A, [150, 130]), click(...B), press('ArrowDown'), run('(it.updateNode("c", { position: { x: 500, y: 7 } }), null)'), { options: { middleware: true } }],
 
@@ -202,7 +223,7 @@ async function play(page, name, steps, errors) {
     await page.waitForTimeout(80);
     results.push({ ...(await page.evaluate(() => ({ log, ...state() }))), answers: page.answers });
     await page.mouse.up();
-    for (const k of ['Space', 'x', 's', 'Control']) await page.keyboard.up(k);
+    for (const k of ['Space', 'x', 's', 'Control', 'Shift']) await page.keyboard.up(k);
   }
   // What the pointer passes during a drag depends on how fast frames are drawn, so `hover` tests that alone.
   if (name !== 'hover') for (const x of results) x.log = x.log.filter((l) => !/Mouse(Enter|Leave)/.test(l[0]));

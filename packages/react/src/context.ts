@@ -48,8 +48,8 @@ function createDeferred(holder: Holder): FlowInstance {
       if (key === 'then' || typeof key === 'symbol') return undefined;
       return (made[key] ??= (...args: unknown[]) => {
         const call = (flow: Flow) => (flow.instance as any)[key](...args);
-        if (holder.flow) return call(holder.flow);
         const early = EARLY[key as keyof FlowInstance];
+        if (holder.flow && (!isStill(holder.flow) || key in holder.flow.instance)) return call(holder.flow);
         return early ? early(...args) : holder.whenReady(call);
       });
     },
@@ -65,9 +65,11 @@ export function useHolder(): Holder {
   if (!context) throw new Error('blood-flow: this hook needs a <BloodFlow> or a <ReactFlowProvider> around the component.');
   return context.holder;
 }
+/** Whether this only stands in for a flow while a server draws. It has no elements. */
+export const isStill = (flow: Flow | null) => !!(flow as { still?: boolean } | null)?.still;
 /** The flow around this component, or `null` until it has loaded. */
 export function useFlow(): Flow | null {
   const holder = useContext(HolderContext)?.holder;
-  return useSyncExternalStore(holder?.subscribe ?? none, holder?.get ?? (() => null), () => null);
+  return useSyncExternalStore(holder?.subscribe ?? none, holder?.get ?? (() => null), () => (holder && isStill(holder.flow) ? holder.flow : null));
 }
 export const useNodeId = () => useContext(NodeContext)?.id ?? null;

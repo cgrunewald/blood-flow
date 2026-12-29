@@ -41,6 +41,8 @@ export interface FlowNode<D = any> {
   targetPosition?: Side;
   ariaLabel?: string;
   ariaRole?: string;
+  /** More attributes for its element, such as `data-…`, `title` or `onPointerDown`, under React's names. */
+  domAttributes?: Record<string, any>;
   /** Where its handles are, for drawing edges on a server. In a browser they are measured. */
   handles?: (Pick<NodeHandle, 'type' | 'position' | 'x' | 'y'> & Partial<NodeHandle>)[];
 }
@@ -82,6 +84,8 @@ export interface FlowEdge<D = any> {
   reconnectable?: boolean | HandleType;
   ariaLabel?: string | null;
   ariaRole?: string;
+  /** More attributes for its element, such as `data-…`, `title` or `onPointerDown`, under React's names. */
+  domAttributes?: Record<string, any>;
   /** Width of the invisible line that takes clicks. Defaults to 20; 0 for none. */
   interactionWidth?: number;
   /** `curvature` for curves; `borderRadius`, `offset` and `stepPosition` for stepped edges. */

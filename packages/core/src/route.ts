@@ -34,6 +34,21 @@ function rounded(points: XY[], radius: number): string {
   return d;
 }
 
+/** The ways of all edges after a layout. `places` are the boxes that it gave to nodes. */
+export function routesOf(edges: { id: string; source: string; target: string }[], bends: Record<string, XY[]>, places: Map<string, Place>, direction = 'down'): Map<string, Route> {
+  const routes = new Map<string, Route>();
+  const upright = direction === 'down' || direction === 'up';
+  for (const e of edges) {
+    const [source, target] = [places.get(e.source), places.get(e.target)];
+    if (!source || !target || e.source === e.target) continue;
+    const [a, b] = direction === 'down' || direction === 'right' ? [target, source] : [source, target];
+    const back = upright ? a.y + a.height <= b.y : a.x + a.width <= b.x;
+    const points = bends[e.id] ?? (back ? [] : undefined);
+    if (points) routes.set(e.id, { points, upright, source, target });
+  }
+  return routes;
+}
+
 /** One stretch of a way: a curve that leaves `a` and arrives at `b` along the given sides, like any edge does. */
 export interface Piece { a: XY; sa: Side; b: XY; sb: Side }
 const FLIP: Record<Side, Side> = { left: 'top', top: 'left', right: 'bottom', bottom: 'right' };

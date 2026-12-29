@@ -4,7 +4,7 @@ import {
 } from '@blood-flow/core';
 import { type ButtonHTMLAttributes, type ComponentType, type CSSProperties, type HTMLAttributes, memo, type MouseEvent, type ReactNode, type Ref, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { NodeContext, useFlow } from './context';
+import { NodeContext, useFlow, isStill } from './context';
 import { EdgeLabelRenderer } from './edges';
 import { useEdge, useInternalNodes, useNodes, useReactFlow, useViewport } from './hooks';
 
@@ -121,7 +121,7 @@ function OpenToolbar({ nodes, always, position, offset, align, className, style,
   const flow = useFlow();
   const view = useViewport();
   const all = useNodes();
-  if (!flow || (!always && all.filter((n) => n.selected).length !== 1)) return null;
+  if (!flow || isStill(flow) || (!always && all.filter((n) => n.selected).length !== 1)) return null;
   const r = boundsOf(nodes.map((n) => ({ ...n.internals.positionAbsolute, width: n.measured.width ?? 0, height: n.measured.height ?? 0 })));
   return createPortal(
     <div className={`react-flow__node-toolbar ${className ?? ''}`} data-id={nodes.map((n) => n.id).join(' ')} {...rest}
