@@ -5,12 +5,12 @@ namespace bloodshot.blood_flow
 // ── What the film claims. Every figure is in bench/results or printed by conformance/diagrams.mjs. ──
 priv const KINDS: str = "17"
 priv const VALUES: u64 = 9776
-priv const OPEN_BF_MS: f32 = 103.0
-priv const OPEN_RF_MS: f32 = 1244.0
-priv const OPEN_CLAIM: str = "12×"
-priv const PAN_BF_MS: f32 = 1.9
-priv const PAN_RF_MS: f32 = 4.5
-priv const PAN_CLAIM: str = "2.3×"
+priv const OPEN_BF_MS: f32 = 136.0
+priv const OPEN_RF_MS: f32 = 1194.0
+priv const OPEN_CLAIM: str = "8.8×"
+priv const PAN_BF_MS: f32 = 2.0
+priv const PAN_RF_MS: f32 = 5.1
+priv const PAN_CLAIM: str = "2.5×"
 
 priv const SERIF: u8 = 16u8
 priv const MONO: u8 = 17u8
@@ -250,13 +250,13 @@ priv fn what(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloods
     word(film, mut v, mut stage, cam, "w2", "DIAGRAMS", Line { x: 84.0, y: 180.0, size: 84.0, ink: HOT, start: at(b + 1.0), stop }, now)
     word(film, mut v, mut stage, cam, "w3", "WRITTEN", Line { x: 84.0, y: 280.0, size: 62.0, ink: MID, start: at(b + 3.0), stop }, now)
     word(film, mut v, mut stage, cam, "w4", "IN BLOOD", Line { x: 84.0, y: 342.0, size: 62.0, ink: HOT, start: at(b + 4.0), stop }, now)
-    // A live diagram on the right: wasm decides, the graphics card draws.
+    // A diagram on the right: wasm decides, the graphics card draws.
     open(mut stage, v, cam)
     let t0 = at(b)
     let sk = bloodshot.Sketch.new()
     let px: [f32; 5] = [500.0, 500.0, 655.0, 655.0, 810.0]
     let py: [f32; 5] = [120.0, 330.0, 196.0, 386.0, 270.0]
-    let name: [str; 5] = ["pointer", "nodes", "wasm", "edges", "webgpu"]
+    let name: [str; 5] = ["pointer", "nodes", "wasm", "edges", "gpu"]
     let from: [u64; 5] = [0, 1, 1, 2, 3]
     let to: [u64; 5] = [2, 2, 3, 4, 4]
     for i in 0..5 {
@@ -500,7 +500,7 @@ priv fn open_race(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: b
     }
     paint(mut v, "o_art", sk)
     race(film, mut v, mut stage, Race { y: 262.0, start, ours: OPEN_BF_MS, theirs: OPEN_RF_MS, slow, unit_digits: false }, "o", now)
-    label(mut v, mut stage, "o_note", "time to first full picture, lower is better", 480.0, 388.0, 11.0, fade(NOTE, on))
+    label(mut v, mut stage, "o_note", "until nodes and edges are on screen, lower is better", 480.0, 388.0, 11.0, fade(NOTE, on))
     label(mut v, mut stage, "o_note2", "React Flow on its faster setting, mean of 3 runs", 480.0, 405.0, 11.0, fade(NOTE, on))
     close(mut stage, v)
 }
@@ -518,13 +518,13 @@ priv fn pan_race(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bl
     field(mut sk, ui.Rect.new(-70.0, 0.0, 1100.0, 540.0), 36, 1.0, MID, speed * 1500.0)
     paint(mut v, "p_art", sk)
     close(mut stage, v)
-    word(film, mut v, mut stage, cam, "p1", "PAN THEM ALL", Line { x: 60.0, y: 60.0, size: 40.0, ink: HOT, start: at(b), stop }, now)
+    word(film, mut v, mut stage, cam, "p1", "PAN 10,000 NODES", Line { x: 60.0, y: 60.0, size: 40.0, ink: HOT, start: at(b), stop }, now)
     let finish = start + PAN_RF_MS * slow / 1000.0
     word(film, mut v, mut stage, cam, "p2", PAN_CLAIM, Line { x: 56.0, y: 128.0, size: 170.0, ink: HOT, start: finish, stop }, now)
     word(film, mut v, mut stage, cam, "p3", "LIGHTER", Line { x: 60.0, y: 316.0, size: 76.0, ink: HOT, start: finish + 0.2, stop }, now)
     open(mut stage, v, cam)
     race(film, mut v, mut stage, Race { y: 196.0, start, ours: PAN_BF_MS, theirs: PAN_RF_MS, slow, unit_digits: true }, "p", now)
-    label(mut v, mut stage, "p_note", "main-thread work per frame, lower is better", 480.0, 322.0, 11.0, fade(PALE, arrive(now, at(b), 0.3)))
+    label(mut v, mut stage, "p_note", "main-thread work per frame at zoom 1, lower is better", 480.0, 322.0, 11.0, fade(PALE, arrive(now, at(b), 0.3)))
     label(mut v, mut stage, "p_note2", "React Flow on its faster setting, mean of 3 runs", 480.0, 339.0, 11.0, fade(PALE, arrive(now, at(b), 0.3)))
     close(mut stage, v)
 }
@@ -689,7 +689,7 @@ priv fn ending(film: Film, mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloo
     paint(mut v, "e_art", sk)
     let tag = "node diagrams, written in Blood"
     label(mut v, mut stage, "e_tag", tag, 480.0 - film.mono.advance(tag, 16.0) * 0.5, 364.0, 16.0, fade(PALE, arrive(now, at(b + 2.0), 0.5)))
-    let made = "wasm core / webgpu edges / made with bloodshot"
+    let made = "wasm core / edges on the gpu / animated with bloodshot"
     label(mut v, mut stage, "e_made", made, 480.0 - film.mono.advance(made, 11.0) * 0.5, 396.0, 11.0, fade(NOTE, arrive(now, at(b + 3.0), 0.5)))
     close(mut stage, v)
 }

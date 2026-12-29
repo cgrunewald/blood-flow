@@ -49,6 +49,7 @@ footer { margin-top: 56px; font-size: 14px; color: #c09891 }
     <source src="blood-flow.mp4" type="video/mp4">
     <a href="blood-flow.mp4">Watch the film</a>
   </video>
+  <p>The film is an animation. The demos below are blood-flow itself, running.</p>
   <p class="go"><a href="demos/?demo=body">Play with the demos</a><a href="https://github.com/cgrunewald/blood-flow">Code on GitHub</a></p>
 
   <h2>Eight demos, running in your browser</h2>
@@ -58,7 +59,7 @@ footer { margin-top: 56px; font-size: 14px; color: #c09891 }
     <li><a href="demos/?demo=shader"><img loading="lazy" src="shader.webp" alt=""><b>Shader graph</b><span>The graph is compiled as you change it</span></a></li>
     <li><a href="demos/?demo=tidy"><img loading="lazy" src="tidy.webp" alt=""><b>Layout</b><span>A tangle, and one button</span></a></li>
     <li><a href="demos/?demo=galaxy"><img loading="lazy" src="galaxy.webp" alt=""><b>10,000 nodes</b><span>Zoom out from one star to a galaxy</span></a></li>
-    <li><a href="demos/?demo=cloud"><img loading="lazy" src="cloud.png" alt=""><b>Cloud</b><span>Groups inside groups, with live charts</span></a></li>
+    <li><a href="demos/?demo=cloud"><img loading="lazy" src="cloud.png" alt=""><b>Cloud</b><span>Groups inside groups, with made-up numbers</span></a></li>
     <li><a href="demos/?demo=schema"><img loading="lazy" src="schema.png" alt=""><b>Database</b><span>Point at a table to see its joins</span></a></li>
     <li><a href="demos/?demo=olympus"><img loading="lazy" src="olympus.png" alt=""><b>Org chart</b><span>Olympus, arranged by itself</span></a></li>
     <li><a href="demos/?demo=cat"><img loading="lazy" src="cat.png" alt=""><b>State machine</b><span>Click a state to put the cat in it</span></a></li>
@@ -66,7 +67,7 @@ footer { margin-top: 56px; font-size: 14px; color: #c09891 }
 
   <section class="numbers">
     <h2>How fast?</h2>
-    <p><strong>10,000 nodes open in 103 ms</strong>, against 1,244 ms for React Flow 13.1.0 on its faster setting. <strong>1,000 nodes in groups are arranged in 15 ms</strong>, against 2,054 ms for ELK. The <a href="https://github.com/cgrunewald/blood-flow#benchmarks">benchmarks</a> say how that was measured, and where the others win.</p>
+    <p><strong>10,000 nodes open in 136 ms</strong>, against 1,194 ms for React Flow 13.1.0 on its faster setting. <strong>1,000 nodes in groups are arranged in 14 ms</strong>, against 1,618 ms for ELK. The <a href="https://github.com/cgrunewald/blood-flow#benchmarks">benchmarks</a> say how that was measured, and where the others win.</p>
     <p>The core is written in <a href="https://github.com/anomalyco/blood">Blood</a> and compiled to WebAssembly, and WebGPU draws the edges, or WebGL in browsers without it. It is early work, and used from its repository for now.</p>
   </section>
   <footer>MIT licence. The film is written in Blood too, with <a href="https://github.com/anomalyco/bloodshot">Bloodshot</a>.</footer>

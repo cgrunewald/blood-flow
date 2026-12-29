@@ -8,6 +8,8 @@
 
 [![Watch the film: 49 seconds, with sound](docs/film.png)](https://cgrunewald.github.io/blood-flow/)
 
+<sub>The film is an animation. For blood-flow itself, [play with the demos](https://cgrunewald.github.io/blood-flow/demos/).</sub>
+
 </div>
 
 > [!WARNING]
@@ -15,8 +17,8 @@
 
 blood-flow draws diagrams of nodes and edges. The core is written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly, and the graphics card draws the edges, through WebGPU or, where a browser lacks it, WebGL.
 
-- **Fast.** 10,000 nodes open in 103 ms, against 1,244 ms for [React Flow](https://reactflow.dev), and pan with less than half the work per frame. [All the numbers](#benchmarks), including the ones where React Flow wins.
-- **Automatic layout is built in.** 1,000 nodes in groups are arranged in 15 ms, against 2,054 ms for ELK and 6,507 ms for dagre, with fewer crossings than either. [How they compare](#benchmark-of-automatic-layout).
+- **Fast.** 10,000 nodes open in 136 ms, against 1,194 ms for [React Flow](https://reactflow.dev), and pan with less than half the work per frame. [All the numbers](#benchmarks), including the ones where React Flow wins.
+- **Automatic layout is built in.** 1,000 nodes in groups are arranged in 14 ms, against 1,618 ms for ELK and 4,628 ms for dagre, with fewer crossings than either. [How they compare](#benchmark-of-automatic-layout).
 - **Familiar.** Props, node and edge fields and CSS classes use React Flow's names. Code written for it needs few changes.
 - **Your components are the nodes.** Any React component works, including forms, lists and nodes with hundreds of elements.
 - **React is optional.** The same core runs in plain JavaScript and in `ui`, Blood's own UI framework.
@@ -117,7 +119,9 @@ const nodes = [
 ];
 ```
 
-![A cloud region with networks and a cluster inside it, live charts in the nodes, and one service in trouble](docs/cloud.png)
+![A cloud region with networks and a cluster inside it, moving charts in the nodes, and one service in trouble](docs/cloud.png)
+
+The numbers and charts in this demo are made up.
 
 A child's position is relative to its parent, and it moves with it. `extent: 'parent'` keeps it inside; `expandParent: true` makes the parent grow instead. A parent may come after its children in the list.
 
@@ -322,8 +326,8 @@ React Flow 13.1.0 is the reference. The same page runs once with each library, r
 | **`farView`**: opened from far away and zoomed in, for groups, a network and detailed nodes | Boxes and no elements far away, and then the same nodes and edges as without it |
 | **Development warnings**: new node types on every render, a missing stylesheet, and silence in production | As in React Flow |
 | **Server rendering**: what the server sends, and the browser taking over | Same nodes and edges, no blank frame |
-| **48 automatic layouts** on screen: four directions, three edge types, groups, loops and labels | No overlaps, everything inside its group, and no edge crosses a node |
-| **Random geometry**: 40,000 each of curves, straight lines, stepped lines, fits and resizes | All equal |
+| **53 checks of automatic layout** on screen: four directions, three edge types, groups, loops and labels | No overlaps, everything inside its group, and no edge crosses a node |
+| **Random geometry**: 200,000 each of curves, straight lines, stepped lines, fits and resizes | All equal |
 
 The kinds are flowchart, org chart, mind map, nested groups, groups eight deep, swimlanes, database schema, state machine, dependency graph, network, data pipeline, class diagram, family tree, timeline, detailed nodes, a single node, and a mix of odd cases (overlaps, hidden parts, parents listed after children, edges to nothing). To look at one, build the bench pages, run `pnpm --filter bench exec vite preview --open`, and add `?diagram=nested&lib=bf` to the address, or `lib=rf` for React Flow.
 
@@ -337,27 +341,31 @@ In a few places React Flow's own behaviour looks like a mistake, and blood-flow 
 
 10,000 nodes and as many edges, all in one `<BloodFlow>`. Close up the nodes are React components. From far away, [`farView`](#very-large-diagrams) has blood-flow draw them as boxes. The animation was recorded frame by frame, so it shows the diagram and not the speed. The speed is in the tables.
 
-blood-flow against React Flow 13.1.0. Pan, zoom and drag are milliseconds of main-thread work per frame; load is the time until the first full picture. Lower is better, and bold marks where blood-flow is ahead.
+blood-flow against React Flow 13.1.0. Pan, zoom and drag are milliseconds of main-thread work per frame; load is the time from opening the page until nodes and edges are both on screen. Lower is better, and bold marks where blood-flow is ahead.
 
 React Flow is measured both with and without `onlyRenderVisibleElements`, and **each cell uses whichever was faster**. blood-flow runs on its defaults.
 
 | Diagram | Nodes | Pan | Zoom | Drag | Load |
 |---|---|---|---|---|---|
-| nested | 1,000 | **1.5** vs 1.8 | **1.3** vs 1.4 | **1.5** vs 2 | **91** vs 159 ms |
-| deep | 1,000 | **1.3** vs 2 | **1.1** vs 1.5 | **1.7** vs 2.6 | **95** vs 165 ms |
-| orgchart | 1,000 | **2.2** vs 2.9 | **1.9** vs 2 | **3.1** vs 3.5 | **95** vs 181 ms |
-| mindmap | 1,000 | **1.9** vs 2.6 | **1.5** vs 1.7 | **2.6** vs 3 | **95** vs 180 ms |
-| swimlanes | 1,000 | **1.9** vs 2.3 | **1.8** vs 2.1 | **2.9** vs 3.3 | **100** vs 242 ms |
-| database | 1,000 | **1.9** vs 2 | **1.2** vs 1.6 | **2.1** vs 2.2 | **294** vs 386 ms |
-| dependencies | 1,000 | **1.2** vs 2.8 | **1.8** vs 2.7 | **2.5** vs 3.2 | **96** vs 200 ms |
-| network | 1,000 | **2** vs 3.4 | **2.3** vs 3.1 | **2.7** vs 3.6 | **97** vs 206 ms |
-| grid | 100 | **1.8** vs 2 | 1.2 vs 1.2 | **2.3** vs 2.9 | 98 vs 83 ms |
-| grid | 1,000 | **1.9** vs 2.9 | **1.7** vs 2.1 | **2.4** vs 3.9 | **95** vs 206 ms |
-| grid | 10,000 | **1.9** vs 4.5 | **2.1** vs 3.5 | **3** vs 7.8 | **103** vs 1244 ms |
+| nested | 1,000 | **1.5** vs 2.1 | **2.1** vs 2.2 | **2.3** vs 3.2 | **115** vs 164 ms |
+| deep | 1,000 | **1.5** vs 1.6 | **1.7** vs 1.8 | **2.5** vs 3.1 | **111** vs 138 ms |
+| orgchart | 1,000 | **2.1** vs 2.8 | **2.3** vs 2.5 | **2.7** vs 3.6 | **122** vs 196 ms |
+| mindmap | 1,000 | **2.2** vs 2.8 | **2.2** vs 2.4 | **2.6** vs 3.1 | **127** vs 195 ms |
+| swimlanes | 1,000 | **1.4** vs 1.8 | **2** vs 2.2 | **2.5** vs 3.2 | **128** vs 185 ms |
+| database | 1,000 | **1.6** vs 2.1 | **1.7** vs 2.1 | **1.9** vs 2.2 | **309** vs 340 ms |
+| dependencies | 1,000 | **2** vs 3.1 | **2.2** vs 3.1 | **2.6** vs 3.3 | **125** vs 211 ms |
+| network | 1,000 | **2** vs 3.5 | **2.5** vs 3.7 | **2.9** vs 4.2 | **125** vs 213 ms |
+| grid | 100 | **1.9** vs 2.5 | 1.7 vs 1.7 | **2.5** vs 3.4 | 116 vs 99 ms |
+| grid | 1,000 | **2** vs 2.7 | **2.2** vs 2.6 | **2.6** vs 4.1 | **117** vs 193 ms |
+| grid | 10,000 | **2** vs 5.1 | **2.3** vs 4 | **3.1** vs 8.2 | **136** vs 1194 ms |
 
-At 1,000 nodes and above blood-flow does less work in every row. The gap is widest at 10,000 nodes: it opens **12 times** as fast, and pans with less than half the work. Without `onlyRenderVisibleElements`, React Flow's own default, 10,000 nodes take it 51 ms a frame to pan and frames are dropped; blood-flow needs no setting.
+At 1,000 nodes and above blood-flow does less work in every row. The gap is widest at 10,000 nodes: it opens **8.8 times** as fast, and pans with less than half the work. Without `onlyRenderVisibleElements`, React Flow's own default, 10,000 nodes take it 45 ms a frame to pan and frames are dropped; blood-flow needs no setting.
 
-Up to 1,000 nodes both libraries hold the display's 60 frames a second, so what you gain there is time left for your own code, not a visibly smoother picture. At 100 nodes React Flow opens faster (83 against 98 ms), probably because blood-flow also has a wasm file to load.
+Up to 1,000 nodes both libraries hold the display's 60 frames a second, so what you gain there is time left for your own code, not a visibly smoother picture. At 100 nodes React Flow opens faster (99 against 116 ms), probably because blood-flow also has a wasm file to load and a graphics device to start.
+
+Without WebGPU, where WebGL draws the edges, the numbers are about the same: 10,000 nodes open in 121 ms against 1,089, and take 2.1 ms a frame to pan against 5.1. Without either, edges are SVG, which wasn't measured here.
+
+At zoom 1, about 80 of the 10,000 nodes are in view. With all 10,000 in view, moving that many elements makes the browser drop frames whichever library placed them; that is what [`farView`](#very-large-diagrams) is for.
 
 ### Benchmark of very detailed nodes
 
@@ -365,12 +373,12 @@ Up to 1,000 nodes both libraries hold the display's 60 frames a second, so what 
 
 | | Pan | Zoom | Drag | Load |
 |---|---|---|---|---|
-| Every node kept: blood-flow (default) | **2.5** | **3.0** | **3.6** | **297 ms** |
-| Every node kept: React Flow (default) | 12.0 | 6.9 | 8.6 | 445 ms |
-| Only visible ones: blood-flow | 2.0 | 2.2 | **2.3** | **291 ms** |
-| Only visible ones: React Flow | **1.9** | **1.7** | 3.0 | 365 ms |
+| Every node kept: blood-flow (default) | **2.7** | **3.6** | **3.6** | **359 ms** |
+| Every node kept: React Flow (default) | 11.0 | 6.9 | 9.2 | 478 ms |
+| Only visible ones: blood-flow | **2.1** | 2.3 | **2.8** | 370 ms |
+| Only visible ones: React Flow | 2.3 | 2.3 | 3.7 | 370 ms |
 
-With only visible nodes mounted, React Flow is ahead on zooming and about level on panning.
+With only visible nodes mounted, the two are level on everything but dragging.
 
 ### Benchmark of automatic layout
 
@@ -378,28 +386,28 @@ React Flow has no layout of its own and points to [dagre](https://github.com/dag
 
 | Graph | Nodes | blood-flow | dagre 3.1.5 | ELK 0.12.2 |
 |---|--:|--:|--:|--:|
-| Tree | 1,000 | **0.8 ms**, 0 crossings | 117 ms, 0 | 211 ms, 0 |
-| Pipeline | 100 | **0.4 ms**, **55** crossings | 17 ms, 108 | 43 ms, 61 |
-| Pipeline | 1,000 | **6.7 ms**, **775** crossings | 1,038 ms, 1,333 | 958 ms, 835 |
-| With loops | 1,000 | **43 ms**, **1,032** crossings | 1,140 ms, 1,567 | 1,089 ms, 1,314 |
-| In groups | 30 | **0.2 ms**, 9.5 crossings | 10 ms, 25 | 20 ms, **6.4** |
-| In groups | 100 | **1.1 ms**, **74** crossings | 76 ms, 146 | 115 ms, 82 |
-| In groups | 1,000 | **15 ms**, **880** crossings | 6,507 ms, 1,785 | 2,054 ms, 1,091 |
-| Pipeline | 3,000 | **26 ms**, **2,160** crossings | 16,590 ms, 3,708 | 3,567 ms, 2,518 |
+| Tree | 1,000 | **0.71 ms**, 0 crossings | 97 ms, 0 | 151 ms, 0 |
+| Pipeline | 100 | **0.39 ms**, **55** crossings | 17 ms, 108 | 35 ms, 61 |
+| Pipeline | 1,000 | **6.3 ms**, **775** crossings | 888 ms, 1,333 | 524 ms, 835 |
+| With loops | 1,000 | **39 ms**, **1,032** crossings | 940 ms, 1,567 | 572 ms, 1,314 |
+| In groups | 30 | **0.22 ms**, 9.5 crossings | 8.4 ms, 25 | 17 ms, **6.4** |
+| In groups | 100 | **1.1 ms**, **74** crossings | 58 ms, 146 | 71 ms, 82 |
+| In groups | 1,000 | **14 ms**, **880** crossings | 4,628 ms, 1,785 | 1,618 ms, 1,091 |
+| Pipeline | 3,000 | **23 ms**, **2,160** crossings | 7,886 ms, 3,708 | 2,693 ms, 2,518 |
 
 blood-flow is fastest everywhere and has the fewest crossings in every row but two: trees, where nobody has any, and small diagrams in groups, where **ELK draws the better picture**. With many loops at 3,000 nodes its edges are also longer than the others'. ELK has many more settings and kinds of layout; blood-flow has this one.
 
 The graphs are random, with fixed seeds: 10 per size up to 100 nodes and one at 1,000 and above. Times are the fastest of several runs in Node, with each engine in a process of its own, and leave out drawing. dagre and ELK ran with their usual settings for layered graphs, on the main thread as blood-flow does; both can also run in a worker, and blood-flow's can't yet. All sizes, with areas and edge lengths, are in [bench/results/layout.md](bench/results/layout.md).
 
-In a page with WebGPU, a pipeline of 1,000 nodes is loaded, measured, arranged and on screen after about 250 ms, and 3,000 nodes after about 830 ms. Panning then takes about 1 ms a frame at zoom 1. With all 1,000 nodes in view at once it takes 5 ms, and with 3,000 it takes 10 ms.
+In a page with WebGPU, a pipeline of 1,000 nodes is loaded, measured, arranged and on screen after about 230 ms, and 3,000 nodes after about 760 ms. Panning then takes about 1 ms a frame at zoom 1. With all 1,000 nodes in view at once it takes 5 ms, and with 3,000 it takes 8 ms of the page's own work; the browser's painting comes on top.
 
 ### How it was measured
 
-Production builds in Chromium with hardware WebGPU, a 1280×800 window on a 60 Hz display, at zoom 1. Each cell is the mean of 3 runs, with the libraries taking turns. Single runs typically land within 0.4 ms of their mean (1.3 ms at worst), so treat differences of 0.4 ms or less, which includes many of the zoom cells and all of `database` but its load time, as close to a tie. The machine was also doing light other work; the benchmark had half of its cores. Raw numbers are in [bench/results](bench/results) (`q-*`), and `node bench/run.mjs` repeats them.
+Production builds in Chromium with hardware WebGPU, a 1280×800 window on a 60 Hz display, at zoom 1. Each cell is the mean of 3 runs, with the libraries taking turns. Single runs typically land within 0.4 ms of their mean (1.5 ms at worst, leaving out React Flow's default setting at 10,000 nodes, which varies more), so treat differences of 0.4 ms or less, which includes most of the zoom cells, as close to a tie. Load times vary by some 20 ms. Loading ends when a node and an edge have both been drawn, by the same rule for both libraries. Raw numbers are in [bench/results](bench/results) (`q-*`; `q-webgl` is without WebGPU), and `node bench/run.mjs` repeats them.
 
 ## The film
 
-[film/blood-flow.mp4](film/blood-flow.mp4) is written in Blood too, with [Bloodshot](https://github.com/anomalyco/bloodshot): picture, music and all. The beating heart is the demo at the top of this page, its 17 small diagrams are the layouts that the tests compare, and its figures are the ones in the tables above. `film/make.sh <bloodshot checkout>` renders it again. The headline typeface is Noto Serif Display (SIL Open Font License).
+[film/blood-flow.mp4](film/blood-flow.mp4) is written in Blood too, with [Bloodshot](https://github.com/anomalyco/bloodshot): picture, music and all. It is an animation, not a recording: Bloodshot draws everything in it, and nothing on screen is blood-flow running. The beating heart is redrawn after the demo at the top of this page, the 17 small diagrams have the positions of the ones that the tests compare, and the figures are the ones in the tables above. `film/make.sh <bloodshot checkout>` renders it again. The headline typeface is Noto Serif Display (SIL Open Font License).
 
 ## Commands
 

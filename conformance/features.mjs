@@ -2,7 +2,7 @@
 // blood-flow must give the same reports and the same screen.
 // Usage: node conformance/features.mjs [--gpu | --webgl] [name filter]   (build first: pnpm --filter bench exec vite build)
 import { fileURLToPath } from 'node:url';
-import { launch } from '../bench/browser.mjs';
+import { launch, watchDrawing } from '../bench/browser.mjs';
 import { serve } from '../bench/serve.mjs';
 
 const drag = (from, to, { steps = 6, key, button = 'left', keep } = {}) => async (p) => {
@@ -235,6 +235,8 @@ const cases = {
 const args = process.argv.slice(2);
 const webgl = args.includes('--webgl');
 const gpu = webgl || args.includes('--gpu');
+const way = webgl ? 'webgl' : gpu ? 'webgpu' : 'svg';
+const used = new Set();
 const filter = args.find((a) => !a.startsWith('-')) ?? '';
 const server = await serve(fileURLToPath(new URL('../bench', import.meta.url)));
 const { browser, page: first } = await launch({ headless: !gpu, webgpu: !webgl });
@@ -257,6 +259,7 @@ async function play(page, name, steps, errors) {
     for (const step of steps) if (typeof step === 'function') { try { await step(page); } catch (e) { errors.push(`${lib}: ${e.message.split('\n')[0]}`); } await page.waitForTimeout(40); }
     await page.waitForTimeout(80);
     results.push({ ...(await page.evaluate(() => ({ log, ...state() }))), answers: page.answers });
+    if (lib === 'bf') used.add(await page.evaluate(() => window.drawnBy));
     await page.mouse.up();
     for (const k of ['Space', 'x', 's', 'Control', 'Shift']) await page.keyboard.up(k);
   }
@@ -289,9 +292,12 @@ while (!gpu && pages.length < Math.min(8, queue.length)) pages.push(await browse
 await Promise.all(pages.map(async (page) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  await watchDrawing(page);
   for (let next; (next = queue.shift());) await play(page, ...next, errors);
 }));
 await browser.close();
 await server.close();
-console.log(`${count - bad} of ${count} cases equal`);
+console.log(`${count - bad} of ${count} cases equal, with edges drawn by ${[...used].join(' and ')}`);
+// A diagram whose edges all need elements is SVG in any case.
+if (![...used].every((w) => w === way || w === 'svg') || !used.has(way)) { console.log(`They should have been drawn by ${way}`); bad++; }
 process.exit(bad || !count ? 1 : 0);

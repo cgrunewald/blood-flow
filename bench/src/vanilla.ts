@@ -6,6 +6,7 @@ let nodes: FlowNode[] = ['a', 'b', 'c'].map((id, i) => ({ id, position: { x: 100
 let edges: FlowEdge[] = [{ id: 'ab', source: 'a', target: 'b' }];
 let renders = 0;
 const flow = await Flow.create(document.getElementById('root')!, {
+  webgpu: false, // The test counts the edges' elements.
   onNodesChange: (changes) => flow.setNodes((nodes = changes.applyTo(nodes))),
   onEdgesChange: (changes) => flow.setEdges((edges = changes.applyTo(edges))),
   onConnect: (c) => flow.setEdges((edges = [...edges, { ...c, id: `${c.source}-${c.target}` }])),

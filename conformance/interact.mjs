@@ -2,7 +2,7 @@
 // Usage: node conformance/interact.mjs [--gpu | --webgl] [name filter]   (build first: pnpm --filter bench exec vite build)
 // Runs headless with SVG edges, several cases at once. With --gpu or --webgl: one visible window with edges drawn by WebGPU or WebGL.
 import { fileURLToPath } from 'node:url';
-import { launch } from '../bench/browser.mjs';
+import { launch, watchDrawing } from '../bench/browser.mjs';
 import { serve } from '../bench/serve.mjs';
 
 const drag = (from, to, { steps = 6, key } = {}) => async (p) => {
@@ -132,6 +132,8 @@ const cases = {
 const args = process.argv.slice(2);
 const webgl = args.includes('--webgl');
 const gpu = webgl || args.includes('--gpu');
+const way = webgl ? 'webgl' : gpu ? 'webgpu' : 'svg';
+const used = new Set();
 const filter = args.find((a) => !a.startsWith('-')) ?? '';
 const server = await serve(fileURLToPath(new URL('../bench', import.meta.url)));
 const { browser, page: first } = await launch({ headless: !gpu, webgpu: !webgl, hasTouch: true });
@@ -143,13 +145,14 @@ async function run(page, name, steps, errors) {
   const results = [];
   errors.length = 0;
   for (const lib of ['rf', 'bf']) {
-    const query = new URLSearchParams({ interact: lib, options: JSON.stringify({ autoPanOnSelection: false, autoPanOnNodeDrag: false, autoPanOnConnect: false, ...setup.options }), nodes: JSON.stringify(setup.nodes ?? {}) });
+    const query = new URLSearchParams({ interact: lib, options: JSON.stringify({ ...(lib === 'bf' && { webgpu: gpu }), autoPanOnSelection: false, autoPanOnNodeDrag: false, autoPanOnConnect: false, ...setup.options }), nodes: JSON.stringify(setup.nodes ?? {}) });
     await page.goto(`${server.url}/?${query}`);
     await page.waitForFunction(() => window.state?.().view.length === 3 && document.querySelectorAll('.react-flow__node').length === 13 && state().nodes.auto.split(' ').length === 6 && !state().nodes.auto.endsWith(' '));
     await page.waitForTimeout(80);
     for (const step of steps) if (typeof step === 'function') { await step(page); await page.waitForTimeout(40); }
     await page.waitForTimeout(60);
     const result = setup.probe ? { log: [], ...(await setup.probe(page)) } : await page.evaluate(() => ({ log, ...state() }));
+    if (lib === 'bf') used.add(await page.evaluate(() => window.drawnBy));
     if (setup.ignore) result.log = result.log.filter((l) => !setup.ignore.test(l[0]));
     results.push(result);
   }
@@ -174,10 +177,13 @@ const pages = [first];
 while (!gpu && pages.length < Math.min(6, queue.length)) pages.push(await browser.newPage({ hasTouch: true, viewport: { width: 1280, height: 800 } }));
 await Promise.all(pages.map(async (page) => {
   const errors = [];
+  await watchDrawing(page);
   page.on('pageerror', (e) => errors.push(e.message));
   for (let next; (next = queue.shift());) await run(page, ...next, errors);
 }));
 await browser.close();
 await server.close();
-console.log(`${count - bad} of ${count} cases equal`);
+console.log(`${count - bad} of ${count} cases equal, with edges drawn by ${[...used].join(' and ')}`);
+// A diagram whose edges all need elements is SVG in any case.
+if (![...used].every((w) => w === way || w === 'svg') || !used.has(way)) { console.log(`They should have been drawn by ${way}`); bad++; }
 process.exit(bad ? 1 : 0);

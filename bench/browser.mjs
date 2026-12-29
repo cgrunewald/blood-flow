@@ -1,4 +1,11 @@
 import { chromium } from 'playwright-core';
+/** Has pages note which of the ways to draw edges they used, for `drawnBy`. Call it before opening any. */
+export const watchDrawing = (page) => page.addInitScript(() => {
+  window.drawnBy = 'svg';
+  const watch = (proto, name, by) => { if (!proto) return; const was = proto[name]; proto[name] = function (...a) { window.drawnBy = by; return was.apply(this, a); }; };
+  watch(globalThis.GPURenderPassEncoder?.prototype, 'draw', 'webgpu');
+  watch(globalThis.WebGL2RenderingContext?.prototype, 'drawArraysInstanced', 'webgl');
+});
 /** A Chromium window with hardware WebGPU. Headless Chromium only offers software WebGPU here. */
 export async function launch({ headless = false, hasTouch = false, webgpu = true, args = [] } = {}) {
   const browser = await chromium.launch({

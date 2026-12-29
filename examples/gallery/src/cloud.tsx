@@ -1,4 +1,4 @@
-/** Groups inside groups, with live numbers in the nodes and traffic on the edges. */
+/** Groups inside groups, with moving charts in the nodes (the numbers are made up) and traffic on the edges. */
 import { Background, BloodFlow, Handle, useNodesState } from '@blood-flow/react';
 import { useEffect, useState } from 'react';
 
