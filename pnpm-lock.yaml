@@ -229,6 +229,28 @@ importers:
         specifier: ^0.12.2
         version: 0.12.2
 
+  examples/gallery:
+    dependencies:
+      '@blood-flow/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@blood-flow/react':
+        specifier: workspace:*
+        version: link:../../packages/react
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      playwright-core:
+        specifier: ^1.65.1
+        version: 1.66.1
+      vite:
+        specifier: ^8.0.0
+        version: 8.4.6
+
   packages/core: {}
 
   packages/react:

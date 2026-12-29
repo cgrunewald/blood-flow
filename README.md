@@ -22,7 +22,9 @@ blood-flow draws diagrams of nodes and edges. The core is written in [Blood](htt
 - **React is optional.** The same core runs in plain JavaScript and in `ui`, Blood's own UI framework.
 - **Checked against the original.** 17 kinds of diagram and 210 interaction sequences run in both libraries with the same input, and the results are equal.
 
-![A cloud diagram with groups inside groups](docs/nested.png)
+![Blood flowing from a beating heart through seven organs and back, and through the lungs](docs/body.webp)
+
+Where your heart sends its five litres a minute. The organs are React components and the vessels are [edges of our own](#your-own-edges-and-resizing), as wide as what flows through them. This and the other demos are in [examples/gallery](examples/gallery): run `pnpm --filter gallery dev` to play with them.
 
 ## Get started
 
@@ -93,11 +95,13 @@ const nodeTypes = { table: Table };   // outside the component, so that it stays
 ]} />
 ```
 
-![A database schema with a handle on every row](docs/database.png)
+![The database of a record shop, with a handle on every key](docs/schema.png)
 
 ### Very detailed nodes
 
-![Large nodes with forms, lists and handles](docs/detailed.png)
+![A shader editor: sliders in the nodes change the picture that the graph computes](docs/shader.webp)
+
+A working shader editor. Every node computes its own picture from what is plugged into it, while you drag its sliders.
 
 Nodes can hold forms, scrolling lists, sections that open and hundreds of elements. Four things help:
 
@@ -116,6 +120,8 @@ const nodes = [
 ];
 ```
 
+![A cloud region with networks and a cluster inside it, live charts in the nodes, and one service in trouble](docs/cloud.png)
+
 A child's position is relative to its parent, and it moves with it. `extent: 'parent'` keeps it inside; `expandParent: true` makes the parent grow instead. A parent may come after its children in the list.
 
 ### Hierarchies
@@ -127,13 +133,13 @@ const edges = people.filter((p) => p.boss).map((p) => ({ id: p.id, source: p.bos
 <BloodFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} autoLayout fitView />
 ```
 
-![An org chart with four levels](docs/orgchart.png)
+![The org chart of Olympus: Zeus, four departments and their staff](docs/olympus.png)
 
-`autoLayout` finds the positions. (The picture's come from a short function of its own, so that both libraries can draw the same thing in the tests.)
+`autoLayout` finds the positions. Nobody set any in the picture.
 
 ### Automatic layout
 
-![Three groups and four more nodes, arranged from left to right](docs/layout.png)
+![A tangle of nodes and groups glides into order, from left to right](docs/tidy.webp)
 
 ```tsx
 <BloodFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} autoLayout={{ direction: 'right', gap: 30 }} fitView />
@@ -171,7 +177,7 @@ const { layout, fitView } = useReactFlow();
 
 Curved and straight edges, with or without arrowheads, are drawn by the GPU. Your own, and stepped, labelled, animated, dashed or selected ones, and those attached to nodes in groups, are SVG. So is everything where WebGPU isn't available.
 
-![A state machine with labels and loops](docs/states.png)
+![The states of a cat, with labels and loops](docs/cat.png)
 
 ### Your own edges, and resizing
 
@@ -323,13 +329,11 @@ The diagrams are compared without a GPU, so that edges can be read as SVG. How W
 
 In a few places React Flow's own behaviour looks like a mistake, and blood-flow doesn't copy it. For example, tabbing to a node in a group that is off screen moves React Flow's view to the wrong place. The test files say where.
 
-<table><tr>
-<td><img src="docs/swimlanes.png" alt="Swimlanes"></td><td><img src="docs/mindmap.png" alt="Mind map"></td>
-</tr><tr>
-<td><img src="docs/network.png" alt="Network"></td><td><img src="docs/dependencies.png" alt="Dependency graph"></td>
-</tr></table>
-
 ## Benchmarks
+
+![From one node out to a galaxy of 10,000, and back](docs/galaxy.webp)
+
+10,000 nodes, each a React component, and as many edges. The animation was recorded frame by frame, so it shows the diagram and not the speed. The speed is in the tables.
 
 blood-flow against React Flow 13.1.0. Pan, zoom and drag are milliseconds of main-thread work per frame; load is the time until the first full picture. Lower is better, and bold marks where blood-flow is ahead.
 
@@ -418,5 +422,5 @@ sh scripts/build-native.sh && node conformance/native.mjs   # the all-Blood app
 node bench/run.mjs --diagrams nested,orgchart --sizes 1000 --zooms 1   # opens a Chromium window
 node conformance/layout.mjs             # layout against dagre and ELK
 node bench/auto.mjs                     # layout in a page
-node bench/shots.mjs                    # the pictures in this file
+pnpm --filter gallery shoot             # the pictures in this file; needs ffmpeg
 ```

@@ -1,0 +1,4 @@
+{ "name": "gallery", "private": true, "type": "module",
+  "scripts": { "dev": "vite", "build": "vite build", "shoot": "vite build && node shoot.mjs" },
+  "dependencies": { "@blood-flow/core": "workspace:*", "@blood-flow/react": "workspace:*", "react": "^19.0.0", "react-dom": "^19.0.0" },
+  "devDependencies": { "playwright-core": "^1.65.1", "vite": "^8.0.0" } }
