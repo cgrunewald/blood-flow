@@ -162,6 +162,8 @@ fn segment_distance(p: Pt, a: Pt, b: Pt) -> f64 {
 }
 
 fn edge_distance(p: Pt, e: Ends, kind: u32) -> f64 {
+    // The host drew it, so only the host knows where it runs.
+    if kind > KIND_SMOOTH { return std.f64.INFINITY }
     if kind == KIND_STRAIGHT { return segment_distance(p, e.a, e.b) }
     let best: f64 = std.f64.INFINITY
     if kind == KIND_BEZIER {

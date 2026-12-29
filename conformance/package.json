@@ -1,1 +1,1 @@
-{ "name": "conformance", "private": true, "type": "module", "scripts": { "test": "node geometry.mjs" }, "dependencies": { "@xyflow/system": "1.0.2" } }
+{"name":"conformance","private":true,"type":"module","scripts":{"test":"node geometry.mjs"},"dependencies":{"@xyflow/system":"1.0.2"},"devDependencies":{"@dagrejs/dagre":"^3.1.5","elkjs":"^0.12.2"}}

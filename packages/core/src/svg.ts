@@ -1,6 +1,8 @@
 /** Draws the edges that the GPU doesn't: every edge without WebGPU, and stepped, dashed or labelled ones with it. */
 import { bezierPath, type Ends, type PathResult, type Side, smoothStepPath, straightPath } from './paths';
-import type { EdgeMarker, FlowEdge } from './types';
+import { getSimpleBezierPath } from './graph';
+import { type Route, routePath } from './route';
+import type { DrawnEdge, EdgeMarker, FlowEdge } from './types';
 import type { Exports, Scratch } from './wasm';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -12,23 +14,54 @@ export function svg<K extends keyof SVGElementTagNameMap>(tag: K, className = ''
   return el;
 }
 
-export function edgePath(e: Exports, s: Scratch, type: string | undefined, ends: Ends): PathResult {
+export function edgePath(e: Exports, s: Scratch, type: string | undefined, ends: Ends & { route?: Route }, o?: FlowEdge['pathOptions']): PathResult {
+  if (ends.route) return routePath(type, ends, ends.route, o?.borderRadius);
   if (type === 'straight') return straightPath(e, s, ends);
-  if (type === 'step') return smoothStepPath(e, s, { ...ends, borderRadius: 0 });
-  if (type === 'smoothstep') return smoothStepPath(e, s, ends);
-  return bezierPath(e, s, ends);
+  if (type === 'step') return smoothStepPath(e, s, { ...ends, ...o, borderRadius: 0 });
+  if (type === 'smoothstep') return smoothStepPath(e, s, { ...ends, ...o });
+  if (type === 'simplebezier') return getSimpleBezierPath(ends);
+  return bezierPath(e, s, { ...ends, curvature: o?.curvature });
 }
 
 export const MARKER_COLOR = '#b1b1b7';
 let flows = 0;
 
 /** Applies a React style object. It uses the names of `CSSStyleDeclaration`; bare numbers are pixels where that matters. */
-function dress(el: SVGElement, style: Record<string, any> = {}) {
+export function dress(el: SVGElement, style: Record<string, any> = {}) {
   for (const [name, value] of Object.entries(style)) (el.style as any)[name] = typeof value === 'number' && PIXELS.has(name) ? `${value}px` : String(value);
 }
 const PIXELS = new Set(['fontSize', 'letterSpacing', 'wordSpacing']);
 
-interface Item { svg: SVGSVGElement; group: SVGGElement; path: SVGPathElement; hit: SVGPathElement; label?: { el: SVGGElement; width: number; height: number }; edge?: FlowEdge; key: string }
+/** What the flow's options make of an edge. */
+export interface EdgeRules {
+  own(e: FlowEdge): boolean;
+  selectable(e: FlowEdge): boolean;
+  focusable(e: FlowEdge): boolean;
+  reconnectable(e: FlowEdge): boolean | 'source' | 'target';
+  radius: number;
+  description: string;
+}
+export const edgeLabel = (e: FlowEdge) => (e.ariaLabel === null ? undefined : e.ariaLabel || `Edge from ${e.source} to ${e.target}`);
+export const edgeClass = (e: FlowEdge, selectable: boolean) => ['react-flow__edge', `react-flow__edge-${e.type ?? 'default'}`, e.className, e.animated && 'animated', e.selected && 'selected', selectable && 'selectable'].filter(Boolean).join(' ');
+/** Where an end can be grabbed: beyond the handle, on the edge's side. */
+export const anchorAt = (at: Ends, end: 'source' | 'target', r: number) => {
+  const [x, y, side] = end === 'source' ? [at.sourceX, at.sourceY, at.sourcePosition] : [at.targetX, at.targetY, at.targetPosition];
+  return { x: side === 'left' ? x - r : side === 'right' ? x + r : x, y: side === 'top' ? y - r : side === 'bottom' ? y + r : y };
+};
+
+/** The attributes of an edge's group. */
+export function edgeAttributes(e: FlowEdge, rules: EdgeRules): Record<string, string | undefined> {
+  const focusable = rules.focusable(e);
+  return {
+    class: edgeClass(e, rules.selectable(e)), 'data-id': e.id, tabindex: focusable ? '0' : undefined, role: e.ariaRole ?? (focusable ? 'group' : 'img'),
+    'aria-roledescription': 'edge', 'aria-label': edgeLabel(e), 'aria-describedby': focusable ? rules.description : undefined,
+  };
+}
+export function setAttributes(el: Element, attributes: Record<string, string | undefined>) {
+  for (const [name, value] of Object.entries(attributes)) if (value === undefined) el.removeAttribute(name); else el.setAttribute(name, value);
+}
+
+interface Item { anchors?: { source?: SVGCircleElement; target?: SVGCircleElement }; svg: SVGSVGElement; group: SVGGElement; path: SVGPathElement; hit: SVGPathElement; label?: { el: SVGGElement; width: number; height: number }; edge?: FlowEdge; key: string; route?: Route }
 
 export class SvgEdges {
   /** Each edge has its own svg element, so that it can be stacked between nodes. */
@@ -38,22 +71,39 @@ export class SvgEdges {
   private defs = svg('defs');
   private flow = ++flows;
   markerColor = MARKER_COLOR;
+  /** Edges that the host draws. */
+  drawn: readonly DrawnEdge[] = [];
+  onDrawn?: () => void;
+  /** The edge whose end is being dragged. */
+  reconnecting?: string;
 
-  constructor() {
+  constructor(private rules: EdgeRules) {
     const holder = svg('svg', 'react-flow__marker');
     holder.setAttribute('aria-hidden', 'true');
     holder.append(this.defs);
     this.root.append(holder);
   }
 
-  get empty() { return this.items.size === 0; }
+  get empty() { return this.items.size === 0 && this.drawn.length === 0; }
+  /** Applies the options again to every edge. */
+  forget() { for (const item of this.items.values()) item.edge = undefined; }
+  group(id: string) { return this.items.get(id)?.group; }
 
   /** Shows exactly these edges. `ends` returns null for an edge that can't be drawn. */
-  update(e: Exports, s: Scratch, edges: FlowEdge[], ends: (i: number) => (Ends & { z: number }) | null) {
+  update(e: Exports, s: Scratch, edges: FlowEdge[], ends: (i: number) => (Ends & { z: number; route?: Route }) | null) {
     const seen = new Set<string>();
+    const own: DrawnEdge[] = [];
+    const before = new Map(this.drawn.map((d) => [d.edge.id, d]));
+    let previous: Element = this.root.firstElementChild!;
     edges.forEach((edge, i) => {
       const at = ends(i);
       if (!at) return;
+      if (this.rules.own(edge)) {
+        const next = { edge, ...at, markerStart: edge.markerStart && this.marker(edge.markerStart), markerEnd: edge.markerEnd && this.marker(edge.markerEnd), reconnecting: edge.id === this.reconnecting } as DrawnEdge;
+        const was = before.get(edge.id);
+        own.push(was && (Object.keys(next) as (keyof DrawnEdge)[]).every((k) => was[k] === next[k]) ? was : next);
+        return;
+      }
       seen.add(edge.id);
       let item = this.items.get(edge.id);
       if (!item) {
@@ -61,25 +111,36 @@ export class SvgEdges {
         item.group.dataset.id = edge.id;
         item.group.append(item.path, item.hit);
         item.svg.append(item.group);
-        this.root.append(item.svg);
+        // In the order of the list, which is also the order of the Tab key.
+        previous.after(item.svg);
         this.items.set(edge.id, item);
       }
+      previous = item.svg;
       if (item.edge !== edge) this.restyle(item, edge);
       const key = `${edge.type} ${Object.values(at).join()}`;
-      if (key === item.key) return;
+      if (key === item.key && at.route === item.route) return;
       item.key = key;
-      const [d, x, y] = edgePath(e, s, edge.type, at);
+      item.route = at.route;
+      const [d, x, y] = edgePath(e, s, edge.type, at, edge.pathOptions);
       item.svg.style.zIndex = String(at.z);
       item.path.setAttribute('d', d);
       item.hit.setAttribute('d', d);
       const l = item.label;
       l?.el.setAttribute('transform', `translate(${x - l.width / 2} ${y - l.height / 2})`);
+      for (const end of ['source', 'target'] as const) {
+        const c = anchorAt(at, end, this.rules.radius);
+        item.anchors?.[end]?.setAttribute('cx', String(c.x));
+        item.anchors?.[end]?.setAttribute('cy', String(c.y));
+      }
     });
     for (const [id, item] of this.items) {
       if (seen.has(id)) continue;
       item.svg.remove();
       this.items.delete(id);
     }
+    if (own.length === this.drawn.length && own.every((d, i) => d === this.drawn[i])) return;
+    this.drawn = own;
+    this.onDrawn?.();
   }
 
   /** Returns a reference to the marker, making it first if this flow has none like it. */
@@ -107,7 +168,11 @@ export class SvgEdges {
   private restyle(item: Item, edge: FlowEdge) {
     item.edge = edge;
     item.key = '';
-    item.group.setAttribute('class', `react-flow__edge ${edge.className ?? ''}${edge.animated ? ' animated' : ''}${edge.selected ? ' selected' : ''}${edge.selectable === false ? '' : ' selectable'}`);
+    const { rules } = this;
+    setAttributes(item.group, edgeAttributes(edge, rules));
+    item.group.classList.toggle('reconnecting', edge.id === this.reconnecting);
+    item.hit.style.display = edge.interactionWidth === 0 ? 'none' : '';
+    item.hit.style.strokeWidth = edge.interactionWidth === undefined ? '' : `${edge.interactionWidth}px`;
     item.path.removeAttribute('style');
     dress(item.path, edge.style);
     for (const name of ['markerStart', 'markerEnd'] as const) {
@@ -117,6 +182,7 @@ export class SvgEdges {
     }
     item.label?.el.remove();
     item.label = undefined;
+    this.anchor(item, rules.reconnectable(edge));
     if (!edge.label) return;
     const el = svg('g', 'react-flow__edge-textwrapper');
     const text = svg('text', 'react-flow__edge-text');
@@ -124,7 +190,8 @@ export class SvgEdges {
     text.textContent = String(edge.label);
     dress(text, edge.labelStyle);
     el.append(text);
-    item.group.append(el);
+    if (item.anchors) item.hit.after(el);
+    else item.group.append(el);
     const { width, height } = text.getBBox();
     text.setAttribute('y', String(height / 2));
     item.label = { el, width, height };
@@ -135,5 +202,19 @@ export class SvgEdges {
     for (const [name, value] of Object.entries({ x: -px, y: -py, width: width + 2 * px, height: height + 2 * py, rx: round, ry: round })) box.setAttribute(name, String(value));
     dress(box, edge.labelBgStyle);
     el.prepend(box);
+  }
+
+  private anchor(item: Item, ends: boolean | 'source' | 'target') {
+    for (const c of Object.values(item.anchors ?? {})) c.remove();
+    item.anchors = undefined;
+    if (!ends) return;
+    item.anchors = {};
+    for (const end of ['source', 'target'] as const) {
+      if (ends !== true && ends !== end) continue;
+      const c = svg('circle', `react-flow__edgeupdater react-flow__edgeupdater-${end}`);
+      c.setAttribute('r', String(this.rules.radius));
+      item.anchors[end] = c;
+      item.group.append(c);
+    }
   }
 }

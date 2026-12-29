@@ -57,6 +57,10 @@ try {
   assert.equal((await nodes())[1], undefined);
   assert.equal(Object.keys(await nodes()).length, 5);
   await press('Small'); await press('Fit');
+  await press('Arrange');
+  const tidy = await nodes();
+  for (const [a, b] of [[1, 2], [1, 3], [2, 5], [3, 6]]) assert.ok(tidy[a].x + tidy[a].w < tidy[b].x, `${a} is left of ${b}`);
+  assert.ok(Math.abs(tidy[2].y - tidy[3].y) > tidy[2].h, 'nodes in one rank lie apart');
   if (flag('shot')) await page.screenshot({ path: process.argv[process.argv.indexOf('--shot') + 1] });
   if (flag('perf')) {
     const cdp = await page.context().newCDPSession(page);

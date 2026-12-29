@@ -1,4 +1,7 @@
+import type { Route } from './route';
 import type { Changeset } from './changes';
+import type { KeyCode } from './keys';
+import type { LayoutOptions } from './layout';
 import type { Side } from './paths';
 
 export interface XY { x: number; y: number }
@@ -37,6 +40,14 @@ export interface FlowNode<D = any> {
   sourcePosition?: Side;
   targetPosition?: Side;
   ariaLabel?: string;
+  ariaRole?: string;
+}
+
+export interface NodeHandle { id: string | null; type: HandleType; nodeId: string; position: Side; x: number; y: number; width: number; height: number }
+/** A node with what the flow knows about it. */
+export interface InternalNode<N extends FlowNode = FlowNode> extends FlowNode {
+  measured: { width?: number; height?: number };
+  internals: { positionAbsolute: XY; z: number; userNode: N; handleBounds?: { source: NodeHandle[] | null; target: NodeHandle[] | null } };
 }
 
 /** An arrowhead. `width` and `height` default to 12.5 stroke widths. */
@@ -56,7 +67,7 @@ export interface FlowEdge<D = any> {
   target: string;
   sourceHandle?: string | null;
   targetHandle?: string | null;
-  /** `default` (bezier), `straight`, `step` or `smoothstep`. */
+  /** `default` (bezier), `straight`, `step`, `smoothstep`, `simplebezier`, or one of your own. */
   type?: string;
   data?: D;
   selected?: boolean;
@@ -64,6 +75,15 @@ export interface FlowEdge<D = any> {
   deletable?: boolean;
   hidden?: boolean;
   animated?: boolean;
+  focusable?: boolean;
+  /** Whether its ends can be dragged to other handles: both, or only one. Needs `onReconnect`. */
+  reconnectable?: boolean | HandleType;
+  ariaLabel?: string | null;
+  ariaRole?: string;
+  /** Width of the invisible line that takes clicks. Defaults to 20; 0 for none. */
+  interactionWidth?: number;
+  /** `curvature` for curves; `borderRadius`, `offset` and `stepPosition` for stepped edges. */
+  pathOptions?: { curvature?: number; borderRadius?: number; offset?: number; stepPosition?: number };
   zIndex?: number;
   label?: string | number;
   labelStyle?: Record<string, any>;
@@ -86,16 +106,17 @@ export interface HandleRef { nodeId: string; id: string | null; type: HandleType
 
 /** A connection being dragged. Coordinates are flow coordinates. */
 export interface ConnectionState {
+  inProgress: true;
   /** `null` while no handle is near. */
   isValid: boolean | null;
   from: XY;
   fromHandle: HandleRef;
   fromPosition: Side;
-  fromNode: FlowNode;
+  fromNode: InternalNode;
   to: XY;
   toHandle: HandleRef | null;
   toPosition: Side;
-  toNode: FlowNode | null;
+  toNode: InternalNode | null;
   pointer: XY;
 }
 
@@ -117,7 +138,27 @@ export type PaddingValue = number | `${number}px` | `${number}%`;
 export type Padding = PaddingValue | { x?: PaddingValue; y?: PaddingValue; top?: PaddingValue; right?: PaddingValue; bottom?: PaddingValue; left?: PaddingValue };
 export interface FitViewOptions { /** Defaults to `5%`. */ padding?: Padding; minZoom?: number; maxZoom?: number; duration?: number; nodes?: { id: string }[] }
 
+/** An edge that the host draws, with where it runs. A new object whenever any of it changes. */
+export interface DrawnEdge {
+  edge: FlowEdge;
+  sourceX: number; sourceY: number; sourcePosition: Side;
+  targetX: number; targetY: number; targetPosition: Side;
+  z: number;
+  /** The way that automatic layout found around other nodes, for `getRoutedPath`. Gone once an end has moved by itself. */
+  route?: Route;
+  /** References to use as `marker-start` and `marker-end`. */
+  markerStart?: string;
+  markerEnd?: string;
+  /** Its end is being dragged elsewhere, so nothing but its anchors should show. */
+  reconnecting: boolean;
+}
+
+export interface NodeConnection extends Connection { edgeId: string }
+export interface Selection { nodes: FlowNode[]; edges: FlowEdge[] }
+
 type NodeEvent = (event: MouseEvent, node: FlowNode) => void;
+type EdgeEvent = (event: MouseEvent, edge: FlowEdge) => void;
+type ConnectStart = (event: Event, from: { nodeId: string; handleId: string | null; handleType: HandleType }) => void;
 type NodeDrag = (event: PointerEvent, node: FlowNode, nodes: FlowNode[]) => void;
 type SelectionDrag = (event: PointerEvent, nodes: FlowNode[]) => void;
 type Move = (event: Event | null, viewport: Viewport) => void;
@@ -140,10 +181,25 @@ export interface FlowOptions {
    * stay mounted.
    */
   onlyRenderVisibleElements?: boolean;
+  /**
+   * Arranges the nodes when the flow opens, and again whenever nodes, edges or sizes change. In between, nodes can be
+   * dragged as usual. Takes `true` or the options of `layout`.
+   */
+  autoLayout?: boolean | LayoutOptions;
+  /** Edge types that the host draws, through `getDrawnEdges`. In React this comes from `edgeTypes`. */
+  ownEdgeTypes?: string[];
+  /** Given to every edge that doesn't say otherwise. */
+  defaultEdgeOptions?: Partial<FlowEdge>;
 
   nodesDraggable?: boolean;
   nodesConnectable?: boolean;
   nodesFocusable?: boolean;
+  edgesFocusable?: boolean;
+  edgesReconnectable?: boolean;
+  /** Size of the area at an edge's end that can be dragged. Defaults to 10. */
+  reconnectRadius?: number;
+  /** Brings a node into view when the Tab key reaches it. Defaults to true. */
+  autoPanOnNodeFocus?: boolean;
   elementsSelectable?: boolean;
   selectNodesOnDrag?: boolean;
   nodeDragThreshold?: number;
@@ -160,6 +216,11 @@ export interface FlowOptions {
   panOnDrag?: boolean | number[];
   panOnScroll?: boolean;
   panOnScrollSpeed?: number;
+  panOnScrollMode?: 'free' | 'vertical' | 'horizontal';
+  /** Held down, the pane pans by dragging and scrolling, whatever else is set. Defaults to `Space`. */
+  panActivationKeyCode?: KeyCode | null;
+  /** Held down, the wheel zooms. Defaults to Meta on macOS and Control elsewhere. */
+  zoomActivationKeyCode?: KeyCode | null;
   zoomOnScroll?: boolean;
   zoomOnPinch?: boolean;
   zoomOnDoubleClick?: boolean;
@@ -167,10 +228,13 @@ export interface FlowOptions {
   paneClickDistance?: number;
   selectionOnDrag?: boolean;
   selectionMode?: 'full' | 'partial';
-  selectionKeyCode?: string | null;
-  multiSelectionKeyCode?: string | null;
-  deleteKeyCode?: string | null;
+  selectionKeyCode?: KeyCode | null;
+  multiSelectionKeyCode?: KeyCode | null;
+  deleteKeyCode?: KeyCode | null;
   disableKeyboardA11y?: boolean;
+  noDragClassName?: string;
+  noPanClassName?: string;
+  noWheelClassName?: string;
 
   connectionMode?: 'strict' | 'loose';
   connectionRadius?: number;
@@ -178,6 +242,9 @@ export interface FlowOptions {
   connectOnClick?: boolean;
   /** `default` (bezier), `straight`, `step` or `smoothstep`. */
   connectionLineType?: string;
+  connectionLineStyle?: Record<string, any>;
+  /** Draws no line for a connection being made, because the host does. */
+  ownConnectionLine?: boolean;
   isValidConnection?: (connection: Connection) => boolean;
 
   /** Edge colours as CSS colours. */
@@ -192,8 +259,30 @@ export interface FlowOptions {
   onNodesChange?: (changes: Changeset<FlowNode, NodeChange>) => void;
   onEdgesChange?: (changes: Changeset<FlowEdge, EdgeChange>) => void;
   onNodeClick?: NodeEvent;
-  onEdgeClick?: (event: MouseEvent, edge: FlowEdge) => void;
+  onNodeDoubleClick?: NodeEvent;
+  onNodeMouseEnter?: NodeEvent;
+  onNodeMouseMove?: NodeEvent;
+  onNodeMouseLeave?: NodeEvent;
+  onNodeContextMenu?: NodeEvent;
+  onEdgeClick?: EdgeEvent;
+  onEdgeDoubleClick?: EdgeEvent;
+  onEdgeMouseEnter?: EdgeEvent;
+  onEdgeMouseMove?: EdgeEvent;
+  onEdgeMouseLeave?: EdgeEvent;
+  onEdgeContextMenu?: EdgeEvent;
+  /** An edge's end was dropped on another handle. `reconnectEdge` makes the new list. Without this, ends can't be dragged. */
+  onReconnect?: (edge: FlowEdge, connection: Connection) => void;
+  /** `handleType` is the end that stays. */
+  onReconnectStart?: (event: MouseEvent, edge: FlowEdge, handleType: HandleType) => void;
+  onReconnectEnd?: (event: MouseEvent, edge: FlowEdge, handleType: HandleType, state: ConnectionState) => void;
   onPaneClick?: (event: MouseEvent) => void;
+  onPaneContextMenu?: (event: MouseEvent) => void;
+  onPaneMouseEnter?: (event: MouseEvent) => void;
+  onPaneMouseMove?: (event: MouseEvent) => void;
+  onPaneMouseLeave?: (event: MouseEvent) => void;
+  onPaneScroll?: (event: WheelEvent) => void;
+  onSelectionChange?: (selection: Selection) => void;
+  onSelectionContextMenu?: (event: MouseEvent, nodes: FlowNode[]) => void;
   onNodeDragStart?: NodeDrag;
   onNodeDrag?: NodeDrag;
   onNodeDragStop?: NodeDrag;
@@ -206,7 +295,9 @@ export interface FlowOptions {
   onMoveStart?: Move;
   onMove?: Move;
   onMoveEnd?: Move;
-  onConnectStart?: (event: Event, from: { nodeId: string; handleId: string | null; handleType: HandleType }) => void;
+  onConnectStart?: ConnectStart;
+  onClickConnectStart?: ConnectStart;
+  onClickConnectEnd?: (event: Event, state: ConnectionState) => void;
   onConnect?: (connection: Connection) => void;
   onConnectEnd?: (event: Event, state: ConnectionState) => void;
   onBeforeDelete?: (items: { nodes: FlowNode[]; edges: FlowEdge[] }) => Promise<boolean | { nodes: FlowNode[]; edges: FlowEdge[] }>;

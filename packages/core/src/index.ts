@@ -1,15 +1,27 @@
 import { type Changeset, EdgeChangeset, NodeChangeset } from './changes';
 import { EdgeRenderer } from './gpu';
-import { Input } from './input';
+import { boundsOf, getViewportForBounds, type Rect } from './graph';
+import { createInstance, type FlowInstance } from './instance';
+import { Input, type ResizeOptions } from './input';
+import { type Piece, pieceDistance, type Place, type Route, routePieces } from './route';
+import { arrange, type Bends, type LayoutOptions } from './layout';
 import type { Ends } from './paths';
 import { MARKER_COLOR, SIDES, SvgEdges, svg } from './svg';
-import type { EdgeChange, EdgeMarker, FitViewOptions, FlowEdge, FlowNode, FlowOptions, NodeChange, PaddingValue, Viewport, XY } from './types';
+import type { ConnectionState, DrawnEdge, EdgeChange, EdgeMarker, FitViewOptions, FlowEdge, FlowNode, FlowOptions, InternalNode, NodeChange, NodeConnection, NodeHandle, Selection, Viewport, XY } from './types';
 import { type Exports, loadCore, Scratch } from './wasm';
 
 export * from './changes';
 export * from './types';
-export type { Side } from './paths';
-export { createHandle, nodeClass, renderNodes } from './dom';
+export type { Ends, PathResult, Side } from './paths';
+export { createHandle, createResizer, RESIZE_CORNERS, RESIZE_LINES, nodeClass, renderEdges, renderNodes } from './dom';
+export * from './extras';
+export * from './graph';
+export type { FlowInstance } from './instance';
+export { isMac, isTyping, type KeyCode, Keys } from './keys';
+export type { Bends, LayoutDirection, LayoutOptions } from './layout';
+export type { ResizeOptions, ResizeParams } from './input';
+export { type Place, type Route, routePath as getRoutedPath } from './route';
+export { anchorAt, edgeClass, edgeLabel } from './svg';
 
 /** Nodes this many pixels outside the pane stay mounted, so short pans change no DOM. */
 const MOUNT_MARGIN = 200;
@@ -23,7 +35,11 @@ const EDGE_GPU = 8;
 /** Edges to refresh one by one; above this, uploading all of them is cheaper. */
 const FEW_EDGES = 64;
 const SELECTED = 1, DRAGGABLE = 2, SELECTABLE = 4, HIDDEN = 8, EXPAND_PARENT = 16, HOST_DRAWN = 32;
+/** In the style bits of an edge on the GPU. */
+const GPU_HIDDEN = 64;
 const KINDS: Record<string, number> = { default: 0, straight: 1, step: 2, smoothstep: 3 };
+/** An edge whose path only the host knows. */
+const OWN_KIND = 4;
 /** Edge styles the GPU can draw. Any other style makes an edge SVG. */
 const GPU_STYLES = new Set(['stroke', 'strokeWidth']);
 
@@ -33,6 +49,19 @@ export interface Mounted { node: FlowNode; x: number; y: number; z: number; widt
 const wasmUrl = new URL('../core.wasm', import.meta.url);
 /** Starts loading the core early, so that the first flow appears sooner. */
 export const preload = () => void loadCore(wasmUrl);
+/** Resolves when the core has loaded and functions such as `getBezierPath` can be called. */
+export const ready = async () => void (await loadCore(wasmUrl));
+
+/** Arranges nodes without a flow. Sizes come from `measured` or `width` and `height`, or else are taken to be 150 by 40. */
+export async function layout<N extends FlowNode>(nodes: N[], edges: FlowEdge[], options: LayoutOptions & { nodeOrigin?: [number, number] } = {}): Promise<{ nodes: N[]; bends: Bends }> {
+  const e = await loadCore(wasmUrl);
+  const s = new Scratch(e);
+  const { changes, bends } = arrange(e, s, nodes, edges, (n) => ({ width: n.measured?.width ?? n.width ?? n.initialWidth ?? 150, height: n.measured?.height ?? n.height ?? n.initialHeight ?? 40 }), options, options.nodeOrigin);
+  s.free();
+  return { nodes: new NodeChangeset(changes).applyTo(nodes) as N[], bends };
+}
+let flows = 0;
+const NO_BENDS: Bends = {};
 
 /** One flow bound to a container element. Has no dependency on React. */
 export class Flow {
@@ -43,7 +72,17 @@ export class Flow {
   /** Elements in here move and zoom with the nodes, and lie over them. */
   readonly portalEl = document.createElement('div');
   readonly overlay = svg('svg', 'react-flow__connectionline');
+  /** Edges that the host draws go in here, each in an `svg` of its own. */
+  readonly ownEdgesEl = document.createElement('div');
+  /** Moves and zooms with the edges, and lies over them but under the nodes. */
+  readonly labelsEl = document.createElement('div');
+  readonly id = `bf-${++flows}`;
   options: FlowOptions;
+  /** What the options say, before `override`. */
+  private givenOptions: FlowOptions;
+  private overrides: Partial<FlowOptions> = {};
+  /** React Flow's instance: what `useReactFlow` returns. */
+  readonly instance: FlowInstance;
 
   /** @internal */ readonly h: bigint;
   /** @internal */ readonly small: Scratch;
@@ -51,7 +90,11 @@ export class Flow {
   private canvas = document.createElement('canvas');
   /** `undefined` until WebGPU has either started or failed. */
   private gpu?: EdgeRenderer | null;
-  private svgEdges = new SvgEdges();
+  private svgEdges = new SvgEdges(this.edgeRules());
+  /** Take the focus when it arrives by the Tab key while edges are on the GPU, where it can't go. */
+  private gates = [document.createElement('i'), document.createElement('i')];
+  /** Every edge is SVG, because the keyboard is among them. */
+  private tabbing = false;
   private input: Input;
 
   private nodes: FlowNode[] = [];
@@ -64,6 +107,13 @@ export class Flow {
   private measured = new Map<string, { width: number; height: number }>();
   /** Slots whose handles were measured in their current form. */
   private known = new Set<string>();
+  /** The size that a node had when its handles were read. */
+  private readAt = new Map<string, number>();
+  private handles = new Map<string, InternalNode['internals']['handleBounds']>();
+  private internals = new Map<string, InternalNode>();
+  /** Nodes whose handles must be read again after the host has drawn them. */
+  private remeasure = new Set<string>();
+  private renew = false;
   private handleIds = new Map<string, number>();
   private handleNames: string[] = [''];
   private typeSource = new Map<string, string>();
@@ -89,6 +139,27 @@ export class Flow {
   private mountedView?: Viewport & { w: number; h: number; all: boolean };
   private listeners = new Set<() => void>();
   private viewListeners = new Set<() => void>();
+  private nodeListeners = new Set<() => void>();
+  private edgeListeners = new Set<() => void>();
+  private optionListeners = new Set<() => void>();
+  private selectionListeners = new Set<(s: Selection) => void>();
+  private moveListeners = new Set<MoveListener>();
+  private selectionKey?: string;
+  private selectionQueued = false;
+  private layoutDue = false;
+  private laidOut = false;
+  private layoutKey = '';
+  private lastBends = NO_BENDS;
+  private routes = new Map<string, { given: Route; now: Route; dx: number; dy: number }>();
+  /** Whether the GPU draws an edge, by its index. Only kept while there are routes. */
+  private gpuDraws: boolean[] = [];
+  /** The routed edges on the GPU, by their index, with the stretches they are drawn as. */
+  private onGpu = new Map<number, { pieces: Piece[]; straight: boolean; box: [number, number, number, number]; dx: number; dy: number }>();
+  /** Frames left to wait for the host to apply changes. */
+  private awaiting = 0;
+  private waiters: { frames: number; done: () => void }[] = [];
+  private animated: Promise<void> = Promise.resolve();
+  private stopped?: () => void;
   private abort = new AbortController();
   private paneObserver: ResizeObserver;
   private nodeObserver: ResizeObserver;
@@ -96,6 +167,9 @@ export class Flow {
   private destroyed = false;
   private optionKey = '';
   private nodeOptionKey = '';
+  private edgeOptionKey = '';
+  private merged = new WeakMap<FlowEdge, FlowEdge>();
+  private mergedWith?: Partial<FlowEdge>;
   private colors = { edge: [0, 0, 0, 1], selected: [0, 0, 0, 1], marker: [0, 0, 0, 1] };
 
   static async create(container: HTMLElement, options: FlowOptions & { wasmUrl?: string | URL } = {}): Promise<Flow> {
@@ -106,8 +180,11 @@ export class Flow {
     this.h = e.bf_new();
     this.scratch = new Scratch(e);
     this.small = new Scratch(e);
-    this.options = options;
+    this.options = this.givenOptions = options;
     this.fitPending = !!options.fitView;
+    this.layoutDue = !!options.autoLayout;
+    this.instance = createInstance(this);
+    this.svgEdges.onDrawn = () => { for (const fn of this.drawnListeners) fn(); };
 
     container.classList.add('react-flow');
     this.surface.className = 'react-flow__renderer';
@@ -115,7 +192,18 @@ export class Flow {
     this.viewportEl.className = 'react-flow__viewport';
     this.nodesEl.className = 'react-flow__nodes';
     this.portalEl.className = 'react-flow__viewport-portal';
-    this.viewportEl.append(this.svgEdges.root, this.nodesEl, this.overlay, this.portalEl);
+    this.ownEdgesEl.className = 'react-flow__edges';
+    this.labelsEl.className = 'react-flow__edgelabel-renderer';
+    for (const [i, gate] of this.gates.entries()) {
+      gate.className = 'react-flow__edge-gate';
+      gate.addEventListener('focus', () => this.enterEdges(i === 0));
+    }
+    this.viewportEl.append(this.gates[0], this.svgEdges.root, this.ownEdgesEl, this.gates[1], this.labelsEl, this.nodesEl, this.overlay, this.portalEl);
+    this.viewportEl.addEventListener('focusout', (ev) => {
+      if (this.tabbing && !(ev.relatedTarget as Element | null)?.closest?.('.react-flow__edge')) this.leaveEdges();
+    });
+    // Nothing shows until it has been arranged.
+    if (options.autoLayout) this.surface.style.opacity = '0';
     this.surface.append(this.pane, this.canvas, this.viewportEl);
     container.prepend(this.surface);
 
@@ -141,24 +229,30 @@ export class Flow {
     this.uploadNodes();
     this.staleEdges = 'all';
     this.svgStale = true;
+    this.showGates();
     this.invalidate();
   }
 
   /** Replaces the options. Cheap when nothing but callbacks changed. */
-  setOptions(o: FlowOptions) {
-    this.options = o;
+  setOptions(given: FlowOptions) {
+    for (const k of Object.keys(this.overrides) as (keyof FlowOptions)[]) if (given[k] !== this.givenOptions[k]) delete this.overrides[k];
+    this.givenOptions = given;
+    const before = this.options;
+    const o = (this.options = Object.keys(this.overrides).length ? { ...given, ...this.overrides } : given);
     const { viewport } = o;
     const far = [[-Infinity, -Infinity], [Infinity, Infinity]];
     const [n, v] = [o.nodeExtent ?? far, o.translateExtent ?? far];
     const settings = [o.snapToGrid ? 1 : 0, ...(o.snapGrid ?? [15, 15]), o.elevateNodesOnSelect === false ? 0 : 1, o.connectionMode === 'loose' ? 1 : 0,
       o.minZoom ?? 0.5, o.maxZoom ?? 2, ...n[0], ...n[1], ...v[0], ...v[1], o.elevateEdgesOnSelect === false ? 0 : 1];
     const key = [...settings, o.edgeColor, o.selectedEdgeColor, o.edgeWidth, o.defaultMarkerColor, o.panOnDrag].join();
-    const nodeKey = [o.nodesDraggable, o.elementsSelectable, o.nodeOrigin].join();
+    const nodeKey = [o.nodesDraggable, o.elementsSelectable, o.nodesConnectable, o.nodesFocusable, o.nodeOrigin].join();
+    const edgeKey = [o.edgesFocusable, o.edgesReconnectable, o.elementsSelectable, o.reconnectRadius, !!o.onReconnect, o.disableKeyboardA11y, o.ownEdgeTypes?.join('|'), JSON.stringify(o.defaultEdgeOptions)].join();
+    const layoutKey = JSON.stringify(o.autoLayout);
     if (key !== this.optionKey) {
       this.optionKey = key;
       this.small.f64(settings.length).set(settings);
       this.e.bf_configure(this.h, this.small.ptr, settings.length);
-      this.pane.classList.toggle('draggable', o.panOnDrag === undefined || o.panOnDrag === true || (Array.isArray(o.panOnDrag) && o.panOnDrag.includes(0)));
+      this.showPannable();
       const css = getComputedStyle(this.container);
       this.colors.edge = rgba(o.edgeColor ?? (css.getPropertyValue('--xy-edge-stroke') || '#b1b1b7'));
       const marker = o.defaultMarkerColor ?? MARKER_COLOR;
@@ -172,10 +266,23 @@ export class Flow {
     }
     if (nodeKey !== this.nodeOptionKey) {
       this.nodeOptionKey = nodeKey;
+      this.renew = true;
       if (this.nodes.length) this.replaceNodes(this.nodes);
     }
+    if (edgeKey !== this.edgeOptionKey) {
+      this.edgeOptionKey = edgeKey;
+      this.svgEdges.forget();
+      this.refreshEdges();
+    }
+    if (layoutKey !== this.layoutKey) {
+      this.layoutKey = layoutKey;
+      this.layoutDue = !!o.autoLayout;
+      this.invalidate();
+    }
+    if (o.onSelectionChange !== before.onSelectionChange) this.selectionMayHaveChanged();
+    if (['nodesDraggable', 'nodesConnectable', 'elementsSelectable', 'minZoom', 'maxZoom'].some((k) => o[k as keyof FlowOptions] !== before[k as keyof FlowOptions])) for (const fn of this.optionListeners) fn();
     if (viewport && viewport !== this.given) {
-      cancelAnimationFrame(this.animation);
+      this.stopAnimation();
       this.e.bf_set_view(this.h, viewport.x, viewport.y, viewport.zoom, this.width, this.height);
       this.wanted = viewport;
       this.show(viewport);
@@ -183,7 +290,80 @@ export class Flow {
     this.given = viewport;
   }
 
+  /** Changes options until the app passes something else for them. The lock in the controls uses this. */
+  override(o: Partial<FlowOptions>) {
+    Object.assign(this.overrides, o);
+    this.setOptions(this.givenOptions);
+  }
+  subscribeOptions = (fn: () => void) => subscribe(this.optionListeners, fn);
+
+  /** @internal */ showPannable() {
+    const o = this.options.panOnDrag;
+    this.pane.classList.toggle('draggable', o === undefined || o === true || (Array.isArray(o) && o.includes(0)) || !!this.input?.panKey());
+  }
+
+  private edgeRules() {
+    const flow = this;
+    const o = () => flow.options;
+    return {
+      own: (e: FlowEdge) => !!o().ownEdgeTypes?.includes(e.type ?? 'default'),
+      selectable: (e: FlowEdge) => e.selectable ?? o().elementsSelectable ?? true,
+      focusable: (e: FlowEdge) => !o().disableKeyboardA11y && (e.focusable ?? o().edgesFocusable ?? true),
+      reconnectable: (e: FlowEdge) => (o().onReconnect ? e.reconnectable ?? o().edgesReconnectable ?? true : false),
+      get radius() { return o().reconnectRadius ?? 10; },
+      get description() { return `react-flow__edge-desc-${flow.id}`; },
+    };
+  }
+  /** @internal */ readonly rules = this.edgeRules();
+
   // ── Nodes ───────────────────────────────────────────────────────────────────────────────────
+
+  /** Calls `fn` whenever nodes, their places or their sizes change. */
+  subscribeNodes = (fn: () => void) => subscribe(this.nodeListeners, fn);
+  private nodesChanged() {
+    for (const fn of this.nodeListeners) fn();
+    this.selectionMayHaveChanged();
+  }
+
+  /** @internal */ sizeOf = (n: FlowNode) => {
+    const size = this.measured.get(n.id);
+    return { width: n.measured?.width ?? n.width ?? size?.width ?? n.initialWidth ?? 0, height: n.measured?.height ?? n.height ?? size?.height ?? n.initialHeight ?? 0 };
+  };
+
+  /** A node with its absolute place, its size and its handles. The same object until one of them changes. */
+  getInternalNode(id: string): InternalNode | undefined {
+    const slot = this.slots.get(id);
+    if (slot === undefined) return undefined;
+    const node = this.nodes[slot];
+    const [x, y, z] = this.place.subarray(slot * 3, slot * 3 + 3);
+    const { width, height } = this.sizeOf(node);
+    const handleBounds = this.handles.get(id);
+    const was = this.internals.get(id);
+    if (was && was.internals.userNode === node && was.internals.positionAbsolute.x === x && was.internals.positionAbsolute.y === y && was.internals.z === z
+      && (was.measured.width ?? 0) === width && (was.measured.height ?? 0) === height && was.internals.handleBounds === handleBounds) return was;
+    const next: InternalNode = { ...node, measured: { width: width || undefined, height: height || undefined }, internals: { positionAbsolute: { x, y }, z, userNode: node, handleBounds } };
+    this.internals.set(id, next);
+    return next;
+  }
+
+  /** Calls `fn` with every node that isn't hidden and has a size, the lowest first. */
+  eachNode(fn: (node: FlowNode, x: number, y: number, width: number, height: number) => void) {
+    this.nodes.forEach((n, slot) => {
+      if (n.hidden) return;
+      const { width, height } = this.sizeOf(n);
+      if (width && height) fn(n, this.place[slot * 3], this.place[slot * 3 + 1], width, height);
+    });
+  }
+
+  /** Whether every node that isn't hidden has a size. False without nodes. */
+  nodesInitialized({ includeHiddenNodes = false } = {}) {
+    return this.nodes.length > 0 && this.nodes.every((n) => { const s = this.sizeOf(n); return (n.hidden && !includeHiddenNodes) || (s.width > 0 && s.height > 0); });
+  }
+
+  /** The box around these nodes, or around all that aren't hidden. */
+  getNodesBounds(ids?: string[]): Rect {
+    return boundsOf((ids ?? this.nodes.filter((n) => !n.hidden).map((n) => n.id)).map((id) => this.getRect(id)).filter((r) => r !== undefined));
+  }
 
   isDraggable(n: FlowNode) { return n.draggable ?? this.options.nodesDraggable ?? true; }
   isSelectable(n: FlowNode) { return n.selectable ?? this.options.elementsSelectable ?? true; }
@@ -217,6 +397,7 @@ export class Flow {
     let same = prev.length === next.length;
     for (let i = 0; same && i < next.length; i++) same = prev[i].id === next[i].id;
     this.nodes = next;
+    this.awaiting = 0;
     this.anySelected = next.some((n) => n.selected);
     if (!same) return this.replaceNodes(next);
 
@@ -230,6 +411,9 @@ export class Flow {
       const o = k * (NODE_ROW + 1);
       rows[o] = slot;
       this.writeRow(rows, o + 1, n);
+      const was = prev[slot];
+      if (was.hidden !== n.hidden || was.parentId !== n.parentId || was.width !== n.width || was.height !== n.height) this.layoutDue = true;
+      if (was.type !== n.type || was.sourcePosition !== n.sourcePosition || was.targetPosition !== n.targetPosition) this.remeasure.add(n.id);
       if (prev[slot].hidden !== n.hidden) {
         remount = true;
         this.edgesAt(slot);
@@ -242,6 +426,7 @@ export class Flow {
     if (remount) this.mountedView = undefined;
     this.syncMoved();
     this.updateMounted(new Set(changed));
+    this.nodesChanged();
     this.invalidate();
   }
 
@@ -257,8 +442,12 @@ export class Flow {
     for (const id of before.keys()) {
       if (this.slots.has(id)) continue;
       this.known.delete(id);
+      this.readAt.delete(id);
       this.measured.delete(id);
+      this.handles.delete(id);
+      this.internals.delete(id);
     }
+    this.layoutDue = true;
     this.place = new Float64Array(next.length * 3);
     this.typeSource.clear();
     for (const n of next) if (this.known.has(n.id)) this.typeSource.set(n.type ?? 'default', n.id);
@@ -270,6 +459,7 @@ export class Flow {
     this.edges = [];
     this.setEdges(edges);
     this.updateMounted();
+    this.nodesChanged();
     this.invalidate();
   }
 
@@ -380,8 +570,11 @@ export class Flow {
       const node = this.nodes[slot];
       const old = this.getRect(id)!;
       const resized = old.width !== width || old.height !== height;
-      if (!resized && this.known.has(id)) continue;
+      const size = width * 2 ** 24 + height;
+      if (!resized && this.known.has(id) && (this.readAt.get(id) ?? size) === size) continue;
+      this.readAt.set(id, size);
       const list = this.readHandles(el);
+      this.handles.set(id, this.describeHandles(id, list));
       const rows = this.small.f64(Math.max(1, list.length * 7));
       list.forEach((h, k) => rows.set(h, k * 7));
       if (this.e.bf_measure(this.h, slot, width, height, this.small.ptr, list.length * 7)) this.edgesAt(slot);
@@ -394,6 +587,7 @@ export class Flow {
       }
       if (!resized) continue;
       this.measured.set(id, { width, height });
+      this.layoutDue = true;
       this.moved.add(id);
       changes.push({ id, type: 'dimensions', dimensions: { width, height } });
     }
@@ -407,7 +601,14 @@ export class Flow {
     if (changes.length) this.mountedView = undefined;
     if (changes.length) this.updateMounted(new Set(changes.map((c) => this.slots.get(c.id)!)));
     this.emit({ nodes: changes, edges: [] });
+    this.nodesChanged();
     this.invalidate();
+  }
+
+  private describeHandles(id: string, list: number[][]) {
+    const all = list.map(([source, name, side, x, y, width, height]): NodeHandle => ({ id: this.handleName(name), type: source ? 'source' : 'target', nodeId: id, position: SIDES[side], x, y, width, height }));
+    const of = (type: string) => { const some = all.filter((h) => h.type === type); return some.length ? some : null; };
+    return { source: of('source'), target: of('target') };
   }
 
   private readHandles(el: HTMLElement): number[][] {
@@ -475,7 +676,7 @@ export class Flow {
     let same = slots.length === this.mounted.length;
     const next = slots.map((slot, i) => {
       const node = this.nodes[slot];
-      const was = old.get(node.id);
+      const was = this.renew ? undefined : old.get(node.id);
       const o = slot * 3;
       const [x, y, z] = [this.place[o], this.place[o + 1], this.place[o + 2]];
       const width = node.measured?.width ?? node.width ?? this.measured.get(node.id)?.width ?? 0;
@@ -488,6 +689,7 @@ export class Flow {
       return { node, x, y, z, width, height };
     });
     this.mountedSlots = slots;
+    this.renew = false;
     if (same) return;
     this.mounted = next;
     for (const fn of this.listeners) fn();
@@ -497,8 +699,29 @@ export class Flow {
 
   setEdges(edges: FlowEdge[]) {
     if (this.edges === edges) return;
+    if (this.options.autoLayout && !this.layoutDue) this.layoutDue = edges.length !== this.edges.length || edges.some((e, i) => {
+      const was = this.edges[i];
+      return e !== was && (e.source !== was.source || e.target !== was.target || e.hidden !== was.hidden || e.label !== was.label);
+    });
     this.edges = edges;
-    this.live = edges.filter((e) => this.slots.has(e.source) && this.slots.has(e.target));
+    this.edgeIds = this.connections = undefined;
+    this.refreshEdges();
+    for (const fn of this.edgeListeners) fn();
+    this.selectionMayHaveChanged();
+  }
+
+  /** An edge with the defaults for all edges. */
+  private withDefaults = (e: FlowEdge) => {
+    const { defaultEdgeOptions: d } = this.options;
+    if (!d) return e;
+    if (d !== this.mergedWith) { this.merged = new WeakMap(); this.mergedWith = d; }
+    let full = this.merged.get(e);
+    if (!full) this.merged.set(e, (full = { ...d, ...e }));
+    return full;
+  };
+
+  private refreshEdges() {
+    this.live = this.edges.filter((e) => this.slots.has(e.source) && this.slots.has(e.target)).map(this.withDefaults);
     this.anyHostDrawn = false;
     let heads = 0;
     this.gpuEdges = false;
@@ -506,13 +729,14 @@ export class Flow {
     const rows = this.scratch.u32(this.live.length * EDGE_ROW);
     this.live.forEach((e, i) => {
       const o = i * EDGE_ROW;
-      const kind = KINDS[e.type ?? 'default'] ?? 0;
+      const own = this.rules.own(e);
+      const kind = own ? OWN_KIND : KINDS[e.type ?? 'default'] ?? 0;
       const s = e.style;
       const [start, end] = [headBits(e.markerStart, s?.stroke), headBits(e.markerEnd, s?.stroke)];
       const mixed = start && end && (start ^ end) & OWN_COLOR;
       const head = start < 0 || end < 0 || mixed ? 0 : ((start & 3) << 12) | ((end & 3) << 14) | ((start | end) & OWN_COLOR);
       heads |= head;
-      const host = start < 0 || end < 0 || mixed || kind > 1 || KINDS[e.type ?? 'default'] === undefined || e.animated || e.label !== undefined || e.className || (s && Object.keys(s).some((k) => !GPU_STYLES.has(k)));
+      const host = start < 0 || end < 0 || mixed || kind > 1 || KINDS[e.type ?? 'default'] === undefined || e.pathOptions || e.interactionWidth !== undefined || e.animated || e.label !== undefined || e.className || (s && Object.keys(s).some((k) => !GPU_STYLES.has(k)));
       if (host || e.selected || e.zIndex || this.getNode(e.source)!.parentId || this.getNode(e.target)!.parentId) this.anyHostDrawn = true;
       else this.gpuEdges = true;
       rows[o] = this.slots.get(e.source)!;
@@ -520,7 +744,7 @@ export class Flow {
       rows[o + 2] = this.handleId(e.sourceHandle);
       rows[o + 3] = this.handleId(e.targetHandle);
       rows[o + 4] = kind;
-      rows[o + 5] = (e.selected ? SELECTED : 0) | (e.selectable ?? selectable ? SELECTABLE : 0) | (e.hidden ? HIDDEN : 0) | (host ? HOST_DRAWN : 0);
+      rows[o + 5] = (e.selected ? SELECTED : 0) | (e.selectable ?? selectable ? SELECTABLE : 0) | (e.hidden || e.id === this.lifted ? HIDDEN : 0) | (host ? HOST_DRAWN : 0);
       rows[o + 6] = s?.stroke ? packed(s.stroke) : 0;
       rows[o + 7] = s?.strokeWidth ? Math.min(4095, Math.round(parseFloat(s.strokeWidth) * 16)) : 0;
       rows[o + 7] |= head;
@@ -530,15 +754,102 @@ export class Flow {
     this.gpuHeads = heads !== 0;
     this.staleEdges = 'all';
     this.svgStale = true;
+    this.showGates();
     this.invalidate();
   }
 
+  /** An edge on the GPU that is hidden while its end is dragged. */
+  private lifted?: string;
+  /** @internal Shows or hides an edge whose end is being dragged. */
+  liftEdge(id: string | undefined, onGpu: boolean) {
+    if (onGpu) {
+      this.lifted = id;
+      return this.refreshEdges();
+    }
+    this.svgEdges.reconnecting = id;
+    this.svgEdges.forget();
+    this.svgStale = true;
+    this.invalidate();
+  }
+
+  /** Calls `fn` whenever the list of edges changes. */
+  subscribeEdges = (fn: () => void) => subscribe(this.edgeListeners, fn);
+  private edgeIds?: Map<string, FlowEdge>;
+  getEdge(id: string): FlowEdge | undefined { return (this.edgeIds ??= new Map(this.edges.map((e) => [e.id, e]))).get(id); }
+
+  private connections?: Map<string, NodeConnection[]>;
+  private connectionOf = new WeakMap<FlowEdge, NodeConnection>();
+  /** The connections of a node, or of one of its handles. The connections of an unchanged edge are the same objects. */
+  getNodeConnections({ nodeId, type, handleId }: { nodeId: string; type?: 'source' | 'target' | null; handleId?: string | null }): NodeConnection[] {
+    if (!this.connections) {
+      const all = (this.connections = new Map<string, NodeConnection[]>());
+      const add = (key: string, c: NodeConnection) => { const list = all.get(key); if (!list) all.set(key, [c]); else if (list.at(-1) !== c) list.push(c); };
+      for (const e of this.edges) {
+        let c = this.connectionOf.get(e);
+        if (!c) this.connectionOf.set(e, (c = { edgeId: e.id, source: e.source, target: e.target, sourceHandle: e.sourceHandle ?? null, targetHandle: e.targetHandle ?? null }));
+        for (const [node, side, handle] of [[c.source, 'source', c.sourceHandle], [c.target, 'target', c.targetHandle]] as const) {
+          add(node, c);
+          add(`${node}-${side}`, c);
+          if (handle) add(`${node}-${side}-${handle}`, c);
+        }
+      }
+    }
+    return this.connections.get(!type ? nodeId : handleId ? `${nodeId}-${type}-${handleId}` : `${nodeId}-${type}`) ?? [];
+  }
+
+  private drawnListeners = new Set<() => void>();
+  /** The visible edges whose type is in `ownEdgeTypes`. The array changes only when one of its entries does. */
+  getDrawnEdges = (): readonly DrawnEdge[] => this.svgEdges.drawn;
+  subscribeDrawnEdges = (fn: () => void) => subscribe(this.drawnListeners, fn);
+
+  private showGates() {
+    const on = !!this.gpu && !this.tabbing && this.gpuEdges && !this.options.disableKeyboardA11y && this.options.edgesFocusable !== false;
+    for (const gate of this.gates) if (on) gate.tabIndex = 0; else gate.removeAttribute('tabindex');
+  }
+  private enterEdges(forward: boolean) {
+    this.tabbing = true;
+    this.svgStale = true;
+    this.drawSvgEdges();
+    this.canvas.style.visibility = 'hidden';
+    const all = [...this.viewportEl.querySelectorAll<SVGElement>('.react-flow__edge[tabindex]')];
+    if (!all.length) return this.leaveEdges();
+    all.at(forward ? 0 : -1)!.focus({ preventScroll: true });
+    // Not before: a gate that can't be reached any more loses the focus at once.
+    this.showGates();
+  }
+  private leaveEdges() {
+    this.tabbing = false;
+    this.svgStale = true;
+    this.canvas.style.visibility = '';
+    this.showGates();
+    this.invalidate();
+  }
+
+  /** @internal Where an edge runs, or nothing if it can't be drawn. */
+  ends(index: number): (Ends & { z: number }) | null {
+    this.small.reserve(56);
+    if (!this.e.bf_edge_ends(this.h, index, this.small.ptr, 7)) return null;
+    const o = this.small.f64(7);
+    return { sourceX: o[0], sourceY: o[1], sourcePosition: SIDES[o[2]], targetX: o[3], targetY: o[4], targetPosition: SIDES[o[5]], z: o[6] };
+  }
+
   getEdges() { return this.edges; }
-  /** @internal */ edgeIndexAt(px: number, py: number) {
+  /** @internal */ edgeIndexAt(px: number, py: number, reach = 10) {
     if (!this.live.length) return undefined;
     // React Flow's invisible hit area is 20 flow units wide.
-    const i = this.e.bf_edge_at(this.h, px, py, 10) >>> 0;
-    return i === NONE ? undefined : i;
+    const i = this.e.bf_edge_at(this.h, px, py, reach) >>> 0;
+    if (!this.onGpu.size) return i === NONE ? undefined : i;
+    // The core only knows the direct line of an edge that takes another way.
+    const p = { x: (px - this.view.x) / this.view.zoom, y: (py - this.view.y) / this.view.zoom };
+    let found = i === NONE || this.onGpu.has(i) ? -1 : i;
+    for (const [k, { pieces, straight, box, dx, dy }] of this.onGpu) {
+      if (k <= found) continue;
+      const s = this.getRect(this.live[k].source)!;
+      const q = { x: p.x - s.x + dx, y: p.y - s.y + dy };
+      if (q.x < box[0] - reach || q.y < box[1] - reach || q.x > box[2] + reach || q.y > box[3] + reach) continue;
+      if (pieces.some((piece) => pieceDistance(q, piece, straight) <= reach)) found = k;
+    }
+    return found < 0 ? undefined : found;
   }
   /** @internal */ edgeAt(index: number) { return this.live[index]; }
   /** @internal */ edgeIndex(id: string | undefined) { return this.live.findIndex((e) => e.id === id); }
@@ -564,28 +875,82 @@ export class Flow {
       for (const slot of stale) {
         const count = this.e.bf_node_edges_gpu(this.h, slot, this.small.ptr, len) >>> 0;
         if (count > FEW_EDGES) { fits = false; break; }
-        const rows = this.small.u32(len);
-        for (let k = 0; k < count; k++) this.gpu.updateEdge(rows[k * width], rows.subarray(k * width + 1, (k + 1) * width));
+        // A copy, because looking at routes uses the same memory.
+        const rows = this.routes.size ? this.small.u32(len).slice() : this.small.u32(len);
+        // Whether an edge follows its route decides how many stretches there are, so then all are uploaded again.
+        if (this.routes.size && Array.from({ length: count }, (_, k) => rows[k * width]).some((i) => this.onGpu.has(i) !== (!!this.routeOf(this.live[i]) && !(this.gpuRow(rows, i, count)! & GPU_HIDDEN)))) { fits = false; break; }
+        for (let k = 0; k < count; k++) if (!this.onGpu.has(rows[k * width])) this.gpu.updateEdge(rows[k * width], rows.subarray(k * width + 1, (k + 1) * width));
       }
       if (fits) return;
     }
     const len = this.scratch.u32(this.live.length * EDGE_GPU).length;
     this.e.bf_edges_gpu(this.h, this.scratch.ptr, len);
-    this.gpu.setEdges(this.scratch.u32(len));
+    this.onGpu.clear();
+    this.gpu.setEdges(this.routes.size ? this.withRoutes(this.scratch.u32(len)) : this.scratch.u32(len));
+  }
+  /** An edge takes its way or leaves it when its nodes move. The GPU moves everything else along by itself. */
+  private checkRoutes() {
+    const changed = this.live.some((e, i) => this.routes.has(e.id) && (this.moved.has(e.source) || this.moved.has(e.target)) && this.gpuDraws[i] && this.onGpu.has(i) !== !!this.routeOf(e));
+    if (changed) this.staleEdges = 'all';
+  }
+  private gpuRow(rows: Uint32Array, index: number, count: number) {
+    for (let k = 0; k < count; k++) if (rows[k * (EDGE_GPU + 1)] === index) return rows[k * (EDGE_GPU + 1) + 3];
+    return undefined;
+  }
+  /** Replaces each edge that goes around nodes by its stretches, which are placed relative to its source. */
+  private withRoutes(given: Uint32Array): Uint32Array {
+    const base = given.slice();
+    const more: number[] = [];
+    this.gpuDraws = this.live.map((_, i) => !(base[i * EDGE_GPU + 2] & GPU_HIDDEN));
+    const float = new Float32Array(1), bits = new Uint32Array(float.buffer);
+    const raw = (v: number) => { float[0] = v; return bits[0]; };
+    this.live.forEach((e, i) => {
+      const o = i * EDGE_GPU;
+      const route = this.routes.has(e.id) && !(base[o + 2] & GPU_HIDDEN) && this.routeOf(e);
+      const at = route && this.ends(i);
+      if (!route || !at) return;
+      const straight = e.type === 'straight';
+      const pieces = routePieces(at, route, straight);
+      const { x, y } = this.getRect(e.source)!;
+      const style = base[o + 2];
+      pieces.forEach(({ a, sa, b, sb }, k) => {
+        // An arrowhead goes only on the first or the last stretch.
+        const own = (style & ~0xf & ~(k ? 3 << 20 : 0) & ~(k < pieces.length - 1 ? 3 << 22 : 0)) | SIDES.indexOf(sa) | (SIDES.indexOf(sb) << 2);
+        more.push(base[o], base[o], own, base[o + 3], raw(a.x - x), raw(a.y - y), raw(b.x - x), raw(b.y - y));
+      });
+      base[o + 2] |= GPU_HIDDEN;
+      const [xs, ys] = [pieces.flatMap((p) => [p.a.x, p.b.x]), pieces.flatMap((p) => [p.a.y, p.b.y])];
+      this.onGpu.set(i, { pieces, straight, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], dx: x, dy: y });
+    });
+    const out = new Uint32Array(base.length + more.length);
+    out.set(base);
+    out.set(more, base.length);
+    return out;
   }
 
   private drawSvgEdges() {
     // While WebGPU is starting, wait instead of drawing SVG for a few frames.
-    if (this.gpu === undefined || (this.gpu && !this.anyHostDrawn && !this.anySelected && this.svgEdges.empty) || !this.svgStale) return;
+    if (this.gpu === undefined || (this.gpu && !this.tabbing && !this.anyHostDrawn && !this.anySelected && this.svgEdges.empty) || !this.svgStale) return;
     this.svgStale = false;
     const n = this.live.length;
-    const count = n ? this.e.bf_visible_edges(this.h, this.width, this.height, MOUNT_MARGIN, this.gpu ? 1 : 0, this.scratch.ptr, this.scratch.u32(n).length) >>> 0 : 0;
-    const list = Array.from(this.scratch.u32(n).subarray(0, count));
-    this.svgEdges.update(this.e, this.small, list.map((i) => this.live[i]), (k): (Ends & { z: number }) | null => {
-      this.small.reserve(56);
-      if (!this.e.bf_edge_ends(this.h, list[k], this.small.ptr, 7)) return null;
-      const o = this.small.f64(7);
-      return { sourceX: o[0], sourceY: o[1], sourcePosition: SIDES[o[2]], targetX: o[3], targetY: o[4], targetPosition: SIDES[o[5]], z: o[6] };
+    const count = n ? this.e.bf_visible_edges(this.h, this.width, this.height, MOUNT_MARGIN, this.gpu && !this.tabbing ? 1 : 0, this.scratch.ptr, this.scratch.u32(n).length) >>> 0 : 0;
+    let list = Array.from(this.scratch.u32(n).subarray(0, count));
+    if (this.routes.size) {
+      // The core looks at where an edge starts and ends. Its way can come past the pane even when both are outside.
+      const seen = new Set(list);
+      const { x, y, zoom } = this.view;
+      const [left, top, right, bottom] = [-x / zoom, -y / zoom, (this.width - x) / zoom, (this.height - y) / zoom];
+      this.live.forEach((e, i) => {
+        const r = !seen.has(i) && !e.hidden && (!this.gpu || this.tabbing || !this.gpuDraws[i]) && this.routes.get(e.id)?.now.points;
+        if (!r || !r.length) return;
+        const [xs, ys] = [r.map((p) => p.x), r.map((p) => p.y)];
+        if (Math.min(...xs) <= right && Math.max(...xs) >= left && Math.min(...ys) <= bottom && Math.max(...ys) >= top) seen.add(i);
+      });
+      if (seen.size > list.length) list = [...seen].sort((a, b) => a - b);
+    }
+    this.svgEdges.update(this.e, this.small, list.map((i) => this.live[i]), (k) => {
+      const at = this.ends(list[k]);
+      return at && this.routes.size ? { ...at, route: this.routeOf(this.live[list[k]]) } : at;
     });
   }
 
@@ -616,6 +981,117 @@ export class Flow {
   emit(changes: { nodes: NodeChange[]; edges: EdgeChange[] }) {
     if (changes.nodes.length) this.options.onNodesChange?.(new NodeChangeset(changes.nodes) as Changeset<FlowNode, NodeChange>);
     if (changes.edges.length) this.options.onEdgesChange?.(new EdgeChangeset(changes.edges) as Changeset<FlowEdge, EdgeChange>);
+  }
+
+  /** Calls `fn` with what is selected, whenever that changes. */
+  subscribeSelection = (fn: (s: Selection) => void) => {
+    this.selectionKey = undefined;
+    this.selectionMayHaveChanged();
+    return subscribe(this.selectionListeners, fn);
+  };
+  getSelection = (): Selection => ({ nodes: this.nodes.filter((n) => n.selected), edges: this.edges.filter((e) => e.selected) });
+  /** Looks after the current task, when nodes and edges have both been updated. */
+  private selectionMayHaveChanged() {
+    if (this.selectionQueued || (!this.options.onSelectionChange && !this.selectionListeners.size)) return;
+    this.selectionQueued = true;
+    queueMicrotask(() => {
+      this.selectionQueued = false;
+      if (this.destroyed) return;
+      const now = this.getSelection();
+      const key = JSON.stringify([now.nodes.map((n) => n.id), now.edges.map((e) => e.id)]);
+      if (key === this.selectionKey) return;
+      this.selectionKey = key;
+      this.options.onSelectionChange?.(now);
+      for (const fn of this.selectionListeners) fn(now);
+    });
+  }
+
+  // ── Layout ──────────────────────────────────────────────────────────────────────────────────
+
+  /** @internal Resolves in a frame where every node has a size and the host has applied what it was told. */
+  settled(): Promise<void> {
+    return new Promise((done) => { this.waiters.push({ frames: 2, done }); this.invalidate(); });
+  }
+  /** @internal Waits for the host's next `setNodes`, but not for ever: it may ignore the changes. */
+  expectNodes() { this.awaiting = 10; this.invalidate(); }
+
+  private setRoutes(bends: Bends, places: Map<string, Place>, direction = 'down') {
+    this.lastBends = bends;
+    const had = this.routes.size;
+    this.routes.clear();
+    const upright = direction === 'down' || direction === 'up';
+    for (const e of this.edges) {
+      const [source, target] = [places.get(e.source), places.get(e.target)];
+      if (!source || !target || e.source === e.target) continue;
+      const [a, b] = direction === 'down' || direction === 'right' ? [target, source] : [source, target];
+      const back = upright ? a.y + a.height <= b.y : a.x + a.width <= b.x;
+      const points = bends[e.id] ?? (back ? [] : undefined);
+      if (!points) continue;
+      const given = { points, upright, source, target };
+      this.routes.set(e.id, { given, now: given, dx: 0, dy: 0 });
+    }
+    if (had || this.routes.size) this.refreshEdges();
+  }
+  /** The way that an edge takes, as long as its nodes are where they were put, or have moved together. */
+  private routeOf(e: FlowEdge): Route | undefined {
+    const r = this.routes.get(e.id);
+    const [s, t] = r ? [this.getRect(e.source), this.getRect(e.target)] : [];
+    if (!r || !s || !t) return undefined;
+    const { source, target } = r.given;
+    const [dx, dy] = [s.x - source.x, s.y - source.y];
+    const near = (a: number, b: number) => Math.abs(a - b) < 0.5;
+    if (!near(t.x - target.x, dx) || !near(t.y - target.y, dy) || !near(s.width, source.width) || !near(s.height, source.height) || !near(t.width, target.width) || !near(t.height, target.height)) return undefined;
+    if (!near(dx, r.dx) || !near(dy, r.dy)) {
+      const by = <T extends { x: number; y: number }>(p: T): T => ({ ...p, x: p.x + dx, y: p.y + dy });
+      Object.assign(r, { dx, dy, now: { ...r.given, points: r.given.points.map(by), source: by(source), target: by(target) } });
+    }
+    return r.now;
+  }
+
+  /** The bends of the last layout. */
+  getBends = (): Bends => this.lastBends;
+
+  /**
+   * Arranges all nodes and reports the changes through `onNodesChange`. With `duration`, nodes glide to their places.
+   * Resolves when it is done, with points that long edges should pass to stay clear of nodes.
+   */
+  async layout({ duration = 0, ...o }: LayoutOptions & { duration?: number } = typeof this.options.autoLayout === 'object' ? this.options.autoLayout : {}): Promise<Bends> {
+    await this.settled();
+    if (this.destroyed) return NO_BENDS;
+    const { changes, bends, places } = arrange(this.e, this.scratch, this.nodes, this.edges.map(this.withDefaults), this.sizeOf, o, this.options.nodeOrigin);
+    this.setRoutes(bends, places, o.direction);
+    const moves = changes.filter((c) => c.type === 'position');
+    if (duration > 0 && moves.length) {
+      this.emit({ nodes: changes.filter((c) => c.type !== 'position'), edges: [] });
+      const from = new Map(this.nodes.map((n) => [n.id, n.position]));
+      const start = performance.now();
+      await new Promise<void>((done) => {
+        const step = (now: number) => {
+          const t = Math.min(1, Math.max(0, (now - start) / duration));
+          const k = ease(t);
+          if (this.destroyed) return done();
+          this.emit({ nodes: moves.map((c) => { const a = from.get(c.id)!, b = c.position!; return { ...c, position: t === 1 ? b : { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k } }; }), edges: [] });
+          if (t < 1) requestAnimationFrame(step); else done();
+        };
+        requestAnimationFrame(step);
+      });
+    } else this.emit({ nodes: changes, edges: [] });
+    if (changes.length) this.expectNodes();
+    await this.settled();
+    return bends;
+  }
+
+  private autoLayout() {
+    const o = this.options.autoLayout;
+    if (!o || !this.layoutDue || this.awaiting || !this.nodes.length || !this.nodesInitialized() || this.nodes.some((n) => n.dragging || n.resizing)) return;
+    this.layoutDue = false;
+    const settings = o === true ? {} : o;
+    const { changes, bends, places } = arrange(this.e, this.scratch, this.nodes, this.edges.map(this.withDefaults), this.sizeOf, settings, this.options.nodeOrigin);
+    this.setRoutes(bends, places, settings.direction);
+    this.laidOut = true;
+    if (!changes.length) return;
+    this.expectNodes();
+    this.emit({ nodes: changes, edges: [] });
   }
 
   /** Deletes nodes with their children and edges, by reporting `remove` changes. */
@@ -659,26 +1135,45 @@ export class Flow {
     return () => void this.viewListeners.delete(fn);
   };
 
-  setViewport(v: Viewport, { duration = 0 }: { duration?: number } = {}) {
-    cancelAnimationFrame(this.animation);
-    if (duration <= 0) return this.jump(v);
+  /** Resolves when the view has arrived, or something else took over. */
+  setViewport(v: Viewport, { duration = 0 }: { duration?: number } = {}): Promise<void> {
+    this.stopAnimation();
+    this.reportMove('Start', null);
+    if (duration <= 0) {
+      this.jump(v);
+      this.reportMove('End', null);
+      return (this.animated = Promise.resolve());
+    }
     const from = this.view;
     const start = performance.now();
-    const step = (now: number) => {
-      const t = Math.min(1, Math.max(0, (now - start) / duration));
-      const k = t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2;
-      const zoom = from.zoom * (v.zoom / from.zoom) ** k;
-      // Follow the point that stays put between both views, so that zooming doesn't swing sideways.
-      const p = v.zoom === from.zoom ? k : (zoom - from.zoom) / (v.zoom - from.zoom);
-      this.jump(t === 1 ? v : { x: from.x + (v.x - from.x) * p, y: from.y + (v.y - from.y) * p, zoom });
-      if (t < 1) this.animation = requestAnimationFrame(step);
-    };
-    this.animation = requestAnimationFrame(step);
+    return (this.animated = new Promise((done) => {
+      this.stopped = () => { this.stopped = undefined; this.reportMove('End', null); done(); };
+      const step = (now: number) => {
+        const t = Math.min(1, Math.max(0, (now - start) / duration));
+        const k = ease(t);
+        const zoom = from.zoom * (v.zoom / from.zoom) ** k;
+        // Follow the point that stays put between both views, so that zooming doesn't swing sideways.
+        const p = v.zoom === from.zoom ? k : (zoom - from.zoom) / (v.zoom - from.zoom);
+        this.jump(t === 1 ? v : { x: from.x + (v.x - from.x) * p, y: from.y + (v.y - from.y) * p, zoom });
+        if (t < 1) this.animation = requestAnimationFrame(step);
+        else this.stopped?.();
+      };
+      this.animation = requestAnimationFrame(step);
+    }));
+  }
+  /** @internal Resolves when no viewport animation is running. */
+  get arrived() { return this.animated; }
+
+  /** Calls the listeners when the view starts to move, moves and stops. */
+  subscribeMove = (l: MoveListener) => subscribe(this.moveListeners, l);
+  /** @internal */ reportMove(when: '' | 'Start' | 'End', ev: Event | null) {
+    this.options[`onMove${when}`]?.(ev, this.wanted);
+    for (const l of this.moveListeners) (when === 'Start' ? l.onStart : when === 'End' ? l.onEnd : l.onChange)?.(this.wanted);
   }
 
   private jump(v: Viewport) {
     this.e.bf_set_view(this.h, v.x, v.y, v.zoom, this.width, this.height);
-    this.viewChanged();
+    if (this.viewChanged()) this.reportMove('', null);
   }
 
   private show(v: Viewport) {
@@ -704,18 +1199,23 @@ export class Flow {
   }
 
   /** @internal Stops a running viewport animation, because the user took over. */
-  stopAnimation() { cancelAnimationFrame(this.animation); }
+  stopAnimation() { cancelAnimationFrame(this.animation); this.stopped?.(); }
 
-  zoomTo(zoom: number, options?: { duration?: number }) {
+  zoomTo(zoom: number, options?: { duration?: number }): Promise<void> {
     const { x, y, zoom: z } = this.view;
     const next = Math.min(this.options.maxZoom ?? 2, Math.max(this.options.minZoom ?? 0.5, zoom));
     const [cx, cy] = [this.width / 2, this.height / 2];
-    this.setViewport({ x: cx - ((cx - x) / z) * next, y: cy - ((cy - y) / z) * next, zoom: next }, options);
+    return this.setViewport({ x: cx - ((cx - x) / z) * next, y: cy - ((cy - y) / z) * next, zoom: next }, options);
   }
-  zoomIn(options?: { duration?: number }) { this.zoomTo(this.view.zoom * 1.2, options); }
-  zoomOut(options?: { duration?: number }) { this.zoomTo(this.view.zoom / 1.2, options); }
+  zoomIn(options?: { duration?: number }) { return this.zoomTo(this.view.zoom * 1.2, options); }
+  zoomOut(options?: { duration?: number }) { return this.zoomTo(this.view.zoom / 1.2, options); }
   setCenter(x: number, y: number, { zoom = this.options.maxZoom ?? 2, duration }: { zoom?: number; duration?: number } = {}) {
-    this.setViewport({ x: this.width / 2 - x * zoom, y: this.height / 2 - y * zoom, zoom }, { duration });
+    return this.setViewport({ x: this.width / 2 - x * zoom, y: this.height / 2 - y * zoom, zoom }, { duration });
+  }
+
+  /** Shows a box, given in flow coordinates. */
+  fitBounds(b: Rect, o: { padding?: FitViewOptions['padding']; duration?: number } = {}): Promise<void> {
+    return this.setViewport(getViewportForBounds(b, this.width, this.height, this.options.minZoom ?? 0.5, this.options.maxZoom ?? 2, o.padding), o);
   }
 
   /** Shows all nodes, or those given. Returns false if there is nothing to show yet. */
@@ -726,13 +1226,8 @@ export class Flow {
     this.small.reserve(32);
     if (this.e.bf_bounds(this.h, this.scratch.ptr, slots.length, this.small.ptr, 4)) return false;
     const [x, y, w, h] = this.small.f64(4);
-    const p = o.padding ?? '5%';
-    const side = typeof p === 'object' ? p : { x: p, y: p };
-    const [top, bottom] = [side.top, side.bottom].map((v) => pixels(v ?? side.y ?? 0, this.height));
-    const [left, right] = [side.left, side.right].map((v) => pixels(v ?? side.x ?? 0, this.width));
-    this.e.bf_fit(x, y, w, h, this.width, this.height, o.minZoom ?? this.options.minZoom ?? 0.5, o.maxZoom ?? this.options.maxZoom ?? 2, top, right, bottom, left, this.small.ptr, 3);
-    const [vx, vy, zoom] = this.small.f64(3);
-    this.setViewport({ x: vx, y: vy, zoom }, o);
+    const view = getViewportForBounds({ x, y, width: w, height: h }, this.width, this.height, o.minZoom ?? this.options.minZoom ?? 0.5, o.maxZoom ?? this.options.maxZoom ?? 2, o.padding);
+    void this.setViewport(view, o);
     return true;
   }
 
@@ -759,13 +1254,23 @@ export class Flow {
   /** Everything visible changes here, so that DOM and canvas always show the same moment. */
   private frame = () => {
     this.raf = 0;
-    if (this.fitPending && this.fitView(this.options.fitViewOptions)) {
+    if (this.remeasure.size) {
+      const ids = [...this.remeasure];
+      this.remeasure.clear();
+      this.updateNodeInternals(ids);
+    }
+    this.autoLayout();
+    if (this.awaiting) { this.awaiting--; this.invalidate(); }
+    const arranged = !this.options.autoLayout || (this.laidOut && !this.awaiting);
+    if (this.fitPending && arranged && this.fitView(this.options.fitViewOptions)) {
       this.fitPending = false;
       cancelAnimationFrame(this.raf);
       this.raf = 0;
     }
+    if (arranged && this.surface.style.opacity) this.surface.style.opacity = '';
     const { x, y, zoom } = this.view;
     this.updateMounted();
+    if (this.gpu && this.routes.size && this.moved.size && this.staleEdges !== 'all') this.checkRoutes();
     for (const id of this.moved) {
       const el = this.els.get(id);
       if (!el) continue;
@@ -779,6 +1284,7 @@ export class Flow {
     this.input.frame();
     this.uploadEdges();
     this.drawSvgEdges();
+    this.wake();
     if (!this.gpu) return;
     // A canvas under the nodes costs time even when it is empty.
     if (this.gpuShown !== this.gpuEdges) this.canvas.style.display = (this.gpuShown = this.gpuEdges) ? '' : 'none';
@@ -787,11 +1293,39 @@ export class Flow {
     this.gpu.draw(x, y, zoom, this.width, this.height, this.colors.edge, this.colors.selected, this.colors.marker, this.options.edgeWidth ?? 1);
   };
 
+  private wake() {
+    if (!this.waiters.length) return;
+    const ready = !this.awaiting && (!this.nodes.length || this.nodesInitialized());
+    // Nodes that never get a size, say in a pane that isn't shown, mustn't hold things up for ever.
+    this.waiters = this.waiters.filter((w) => { if (--w.frames > 0 || (!ready && w.frames > -60)) return true; w.done(); return false; });
+    if (this.waiters.length) this.invalidate();
+  }
+
   /** Handles a click that bubbled to the container. A host that delivers its own events, like React, calls this. */
   click(ev: MouseEvent) { this.input.click(ev); }
+  /** Handles a click on something that belongs to an edge but isn't inside its element, such as a label. */
+  edgeClick(ev: MouseEvent, id: string) { this.input.edgeClicked(ev, id); }
+  doubleClick(ev: MouseEvent) { this.input.doubleClicked(ev); }
+  contextMenu(ev: MouseEvent) { this.input.contextMenu(ev); }
   keydown(ev: KeyboardEvent) { this.input.keydown(ev); }
+  /** Makes an element inside a node resize that node when it is dragged. */
+  readonly resizers = new WeakMap<Element, ResizeOptions>();
+  /** @internal Lets the core see a node as it will be, and lists how its parent grows around it. */
+  growAround(node: FlowNode): NodeChange[] {
+    const slot = this.slots.get(node.id)!;
+    this.writeAhead(slot, node);
+    this.scratch.u32(1).set([slot]);
+    return this.readChanges(this.e.bf_expand_for(this.h, this.scratch.ptr, 1)).nodes;
+  }
+  /** @internal Writes one node to the core, by default as the host last gave it. */
+  writeAhead(slot: number, node = this.nodes[slot]) {
+    const rows = this.scratch.f64(NODE_ROW + 1);
+    rows[0] = slot;
+    this.writeRow(rows, 1, node);
+    this.e.bf_update_nodes(this.h, this.scratch.ptr, rows.length);
+  }
   /** @internal Per-handle callbacks. */ readonly handleOptions = new WeakMap<Element, Pick<FlowOptions, 'isValidConnection' | 'onConnect'>>();
-  getConnection = () => this.input.connection;
+  getConnection = (): ConnectionState | null => this.input.connection;
   subscribeConnection = (fn: () => void) => this.input.subscribeConnection(fn);
 
   destroy() {
@@ -810,10 +1344,12 @@ export class Flow {
   }
 }
 
+export interface MoveListener { onStart?: (v: Viewport) => void; onChange?: (v: Viewport) => void; onEnd?: (v: Viewport) => void }
+function subscribe<T>(set: Set<T>, item: T) { set.add(item); return () => void set.delete(item); }
+const ease = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2);
+
 let probe: CanvasRenderingContext2D | undefined;
 const cache = new Map<string, number>();
-/** A CSS colour as 0xRRGGBBAA. */
-const pixels = (v: PaddingValue, size: number) => Math.floor(typeof v === 'number' ? v : v.endsWith('%') ? size * parseFloat(v) * 0.01 : parseFloat(v)) || 0;
 
 /** An arrowhead takes its colour from the edge's own stroke. */
 const OWN_COLOR = 1 << 16;
@@ -825,6 +1361,7 @@ function headBits(m: EdgeMarker | string | undefined, stroke?: string): number {
   return (m.type === 'arrow' ? 1 : 2) | (m.color ? OWN_COLOR : 0);
 }
 
+/** A CSS colour as 0xRRGGBBAA. */
 function packed(css: string): number {
   let c = cache.get(css);
   if (c === undefined) {

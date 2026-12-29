@@ -1,16 +1,41 @@
 /** Turns pointer and keyboard events into calls to the Blood core. The behaviour follows React Flow's. */
 import type { Flow } from './index';
 import { NONE } from './index';
+import { type KeyCode, isMac, isTyping, Keys } from './keys';
 import type { Side } from './paths';
-import { edgePath, SIDES, svg } from './svg';
-import type { Connection, ConnectionState, FlowNode, HandleRef, HandleType, NodeChange, XY } from './types';
+import { anchorAt, dress, edgePath, SIDES, svg } from './svg';
+import type { Connection, ConnectionState, FlowEdge, FlowNode, HandleRef, HandleType, NodeChange, XY } from './types';
+
+export interface ResizeParams extends XY { width: number; height: number }
+type ResizeEvent<T, R = void> = (event: PointerEvent, params: T) => R;
+export interface ResizeOptions {
+  /** The side or corner that this resizes. Defaults to `bottom-right`. */
+  position?: Side | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+  minWidth?: number;
+  minHeight?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  keepAspectRatio?: boolean;
+  /** The node to resize, if the control isn't inside it. */
+  nodeId?: string;
+  /** Changes only the width or only the height. */
+  resizeDirection?: 'horizontal' | 'vertical';
+  /** Returning false keeps the size as it is. */
+  shouldResize?: ResizeEvent<ResizeParams & { direction: number[] }, boolean>;
+  onResizeStart?: ResizeEvent<ResizeParams>;
+  onResize?: ResizeEvent<ResizeParams & { direction: number[] }>;
+  onResizeEnd?: ResizeEvent<ResizeParams>;
+}
+/** An edge whose end is being moved; `from` is the end that stays. */
+interface Reconnection { edge: FlowEdge; from: HandleRef; onGpu: boolean }
+type Hit = { node: FlowNode } | { edge: FlowEdge } | 'pane' | 'selection' | undefined;
 
 interface Gesture { move(ev: PointerEvent): void; end(ev: PointerEvent): void; cancel(ev: PointerEvent): void }
 const HANDLE = '.react-flow__handle';
 const OPPOSITE: Record<Side, Side> = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
 const ARROWS: Record<string, [number, number]> = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
-const isMac = () => /mac/i.test(navigator.userAgent);
-const isTyping = (t: EventTarget | null) => !!(t as Element | null)?.closest?.('input,select,textarea,[contenteditable]:not([contenteditable="false"]),.nokey');
+
+const HOVERS = ['Node', 'Edge', 'Pane'].flatMap((on) => ['Enter', 'Move', 'Leave'].map((what) => `on${on}Mouse${what}`)) as (keyof Flow['options'])[];
 
 export class Input {
   connection: ConnectionState | null = null;
@@ -18,7 +43,13 @@ export class Input {
   held?: string;
   private gesture?: Gesture;
   private pointers = new Map<number, PointerEvent>();
-  private keys = new Set<string>();
+  private keys = new Keys();
+  private over: Hit;
+  private inside = false;
+  /** The element that the last press was on. */
+  private pressed?: EventTarget;
+  /** The edge on the GPU that the last press was on. */
+  private pressedEdge?: number;
   private selectionBox = document.createElement('div');
   private selectionActive = false;
   private userBox = document.createElement('div');
@@ -41,27 +72,43 @@ export class Input {
     window.addEventListener('pointermove', this.move, { signal });
     window.addEventListener('pointerup', this.up, { signal });
     window.addEventListener('pointercancel', this.cancel, { signal });
+    surface.addEventListener('pointerleave', (ev) => this.hovers(ev, undefined), { signal });
+    flow.nodesEl.addEventListener('focusin', this.focused, { signal });
+    flow.viewportEl.addEventListener('focusin', this.edgeFocused, { signal });
     window.addEventListener('keydown', (ev) => {
-      this.keys.add(ev.key);
-      if (ev.key === (flow.options.deleteKeyCode === undefined ? 'Backspace' : flow.options.deleteKeyCode) && !ev.repeat && !isTyping(ev.target)) this.deleteSelected();
+      if (ev.key !== 'Tab') return;
+      this.tabbed = ev.shiftKey;
+      setTimeout(() => { this.tabbed = undefined; }, 0);
+    }, { signal, capture: true });
+    window.addEventListener('keydown', (ev) => {
+      if (isTyping(ev.composedPath()[0] ?? null)) return;
+      this.keys.press(ev);
+      const code = flow.options.deleteKeyCode;
+      if (!ev.repeat && this.keys.match(code === undefined ? 'Backspace' : code)) this.deleteSelected();
+      // Space would scroll the page.
+      if (this.panKey() && ev.key === ' ' && flow.container.matches(':hover,:focus-within') && !(ev.target as Element).closest?.('button,a')) ev.preventDefault();
+      flow.showPannable();
     }, { signal });
-    window.addEventListener('keyup', (ev) => void this.keys.delete(ev.key), { signal });
-    window.addEventListener('blur', () => this.keys.clear(), { signal });
+    window.addEventListener('keyup', (ev) => { this.keys.release(ev); flow.showPannable(); }, { signal });
+    window.addEventListener('blur', () => { this.keys.clear(); flow.showPannable(); }, { signal });
   }
 
   private point(ev: { clientX: number; clientY: number }, b = this.flow.container.getBoundingClientRect()): XY {
     return { x: ev.clientX - b.left, y: ev.clientY - b.top };
   }
 
-  private holds(key: string | null | undefined, ev: MouseEvent, fallback: string) {
-    const k = key === undefined ? fallback : key;
-    return k !== null && (this.keys.has(k) || ev.getModifierState(k));
+  private holds(key: KeyCode | null | undefined, ev: MouseEvent | KeyboardEvent, fallback: string) {
+    return this.keys.held(key === undefined ? fallback : key, ev);
   }
-  private multi(ev: MouseEvent) { return this.holds(this.flow.options.multiSelectionKeyCode, ev, isMac() ? 'Meta' : 'Control'); }
+  /** Whether the key is down that makes the pane pan. */
+  panKey() { const code = this.flow.options.panActivationKeyCode; return this.keys.held(code === undefined ? 'Space' : code); }
+  private multi(ev: MouseEvent | KeyboardEvent) { return this.holds(this.flow.options.multiSelectionKeyCode, ev, isMac() ? 'Meta' : 'Control'); }
 
   // ── Pointer dispatch ────────────────────────────────────────────────────────────────────────
 
   private down = (ev: PointerEvent) => {
+    this.pressed = ev.composedPath()[0];
+    this.pressedEdge = this.pressed === this.flow.pane ? this.edgeUnder(ev) : undefined;
     const f = this.flow;
     this.pointers.set(ev.pointerId, ev);
     f.stopAnimation();
@@ -79,25 +126,42 @@ export class Input {
     const o = f.options;
     const left = ev.button === 0;
     const onPane = target === f.pane;
+    const panKey = this.panKey();
+
+    const control = target.closest('.react-flow__resize-control');
+    const resizer = control && f.resizers.get(control);
+    if (resizer) {
+      const resized = f.getNode(resizer.nodeId ?? control.closest<HTMLElement>('.react-flow__node')?.dataset.id ?? '');
+      return left && resized ? this.resize(ev, resized, resizer) : undefined;
+    }
 
     const byKey = this.holds(o.selectionKeyCode, ev, 'Shift');
-    if (left && (o.elementsSelectable ?? true) && (byKey || (o.selectionOnDrag && onPane)) && !target.closest('.nokey')
+    if (left && (o.elementsSelectable ?? true) && (byKey || (o.selectionOnDrag && onPane && !panKey)) && !target.closest('.nokey')
       && (byKey || ev.pointerType !== 'touch' || o.panOnDrag === false)) return this.select(ev, byKey);
 
     const handle = target.closest<HTMLElement>(HANDLE);
     if (handle) return left && handle.classList.contains('connectablestart') ? this.connect(ev, handle) : undefined;
     if (target === this.selectionBox) return left ? this.drag(ev, undefined) : undefined;
 
+    const p = this.point(ev);
+    const drawn = target.closest<SVGElement>('.react-flow__edge');
+    const index = drawn ? f.edgeIndex(drawn.dataset.id) : onPane ? this.edgeUnder(ev) : undefined;
+    if (left && index !== undefined) {
+      const end = drawn ? this.endOf(target) : this.endAt(index, f.screenToFlowPosition({ x: ev.clientX, y: ev.clientY }));
+      const from = end && this.otherEnd(index, end);
+      if (from) return this.connect(ev, undefined, { edge: f.edgeAt(index), from, onGpu: !drawn });
+    }
+
     const el = target.closest<HTMLElement>('.react-flow__node');
+    // The middle button pans from anywhere.
+    if (ev.button === 1 && (el || index !== undefined)) return this.pan(ev);
     const node = el ? f.getNode(el.dataset.id!) : undefined;
     if (el && node && f.isDraggable(node)) {
       const grip = node.dragHandle ? target.closest(node.dragHandle) : el;
-      return left && !target.closest('.nodrag') && grip && el.contains(grip) ? this.drag(ev, node, el) : undefined;
+      return left && !target.closest(`.${o.noDragClassName ?? 'nodrag'}`) && grip && el.contains(grip) ? this.drag(ev, node, el) : undefined;
     }
-    if (target.closest('.nopan,.react-flow__edge')) return undefined;
-    const p = this.point(ev);
-    if (onPane && f.edgeIndexAt(p.x, p.y) !== undefined) return undefined;
-    const pan = o.panOnDrag ?? true;
+    if (target.closest(`.${o.noPanClassName ?? 'nopan'}`) || (index !== undefined && !panKey)) return undefined;
+    const pan = panKey || (o.panOnDrag ?? true);
     const allowed = Array.isArray(pan) ? pan.includes(ev.button) : pan && ev.button <= 1;
     return allowed && !ev.ctrlKey ? this.pan(ev) : undefined;
   }
@@ -143,17 +207,17 @@ export class Input {
     const end = (e: PointerEvent) => {
       f.pane.classList.remove('dragging');
       if (!started) return;
-      f.options.onMoveEnd?.(e, f.wanted);
+      f.reportMove('End', e);
       const p = this.point(e, bounds);
       if (Math.hypot(p.x - from.x, p.y - from.y) > (f.options.paneClickDistance ?? 1)) this.preventClick();
     };
     return {
       move: (e) => {
         const p = this.point(e, bounds);
-        if (!started) f.options.onMoveStart?.(e, f.wanted);
+        if (!started) f.reportMove('Start', e);
         started = true;
         f.e.bf_pan_to(f.h, p.x, p.y, f.width, f.height);
-        if (f.viewChanged()) f.options.onMove?.(e, f.wanted);
+        if (f.viewChanged()) f.reportMove('', e);
       },
       end, cancel: end,
     };
@@ -168,8 +232,8 @@ export class Input {
       return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 };
     };
     let last = read();
-    const done = (e: PointerEvent) => f.options.onMoveEnd?.(e, f.wanted);
-    f.options.onMoveStart?.(null, f.wanted);
+    const done = (e: PointerEvent) => f.reportMove('End', e);
+    f.reportMove('Start', null);
     return {
       move: (e) => {
         if (this.pointers.size !== 2) return;
@@ -177,7 +241,7 @@ export class Input {
         f.e.bf_pan_by(f.h, now.x - last.x, now.y - last.y, f.width, f.height);
         f.e.bf_zoom_by(f.h, now.x, now.y, Math.log2(now.d / last.d), f.width, f.height);
         last = now;
-        if (f.viewChanged()) f.options.onMove?.(e, f.wanted);
+        if (f.viewChanged()) f.reportMove('', e);
       },
       end: done, cancel: done,
     };
@@ -215,7 +279,7 @@ export class Input {
         if (o.autoPanOnNodeDrag === false || gone()) return;
         const q = this.point(last, bounds);
         const r = f.e.bf_drag_auto_pan(f.h, q.x, q.y, f.width, f.height, f.options.autoPanSpeed ?? 15);
-        if (r && f.viewChanged()) f.options.onMove?.(null, f.wanted);
+        if (r && f.viewChanged()) f.reportMove('', null);
         if (r & 2) publish(true);
       });
     };
@@ -348,15 +412,57 @@ export class Input {
   }
 
   private report(connection: Connection, own: Element) {
-    this.flow.options.onConnect?.(connection);
+    this.flow.options.onConnect?.({ ...this.flow.options.defaultEdgeOptions, ...connection });
     this.flow.handleOptions.get(own)?.onConnect?.(connection);
   }
 
-  private connect(ev: PointerEvent, handle: HTMLElement): Gesture {
+  /** Which end of an SVG edge `target` is the anchor of. */
+  private endOf(target: Element): HandleType | undefined {
+    const anchor = target.closest('.react-flow__edgeupdater');
+    return anchor ? (anchor.classList.contains('react-flow__edgeupdater-source') ? 'source' : 'target') : undefined;
+  }
+  /** Which end of an edge on the GPU can be picked up at a flow point. */
+  /** The edge on the GPU at the pointer: near its line, or in one of the circles at its ends that reconnect it. */
+  private edgeUnder(ev: MouseEvent): number | undefined {
+    const f = this.flow;
+    const p = this.point(ev);
+    const index = f.edgeIndexAt(p.x, p.y);
+    if (index !== undefined || !f.options.onReconnect || f.rules.radius <= 10) return index;
+    // Circles of the usual size lie within reach of the line.
+    const wide = f.edgeIndexAt(p.x, p.y, 2 * f.rules.radius);
+    return wide !== undefined && this.endAt(wide, f.screenToFlowPosition({ x: ev.clientX, y: ev.clientY })) ? wide : undefined;
+  }
+  private endAt(index: number, p: XY): HandleType | undefined {
+    const f = this.flow;
+    const can = f.rules.reconnectable(f.edgeAt(index));
+    const at = can && f.ends(index);
+    if (!at) return undefined;
+    return (['target', 'source'] as const).find((end) => {
+      if (can !== true && can !== end) return false;
+      const c = anchorAt(at, end, f.rules.radius);
+      return Math.hypot(c.x - p.x, c.y - p.y) <= f.rules.radius;
+    });
+  }
+  /** The handle at the end that stays. */
+  private otherEnd(index: number, moving: HandleType): HandleRef | undefined {
+    const f = this.flow;
+    const edge = f.edgeAt(index);
+    const type = moving === 'source' ? 'target' : 'source';
+    const [nodeId, id] = type === 'source' ? [edge.source, edge.sourceHandle ?? null] : [edge.target, edge.targetHandle ?? null];
+    const node = f.getInternalNode(nodeId);
+    const { [type]: own, [moving]: others } = node?.internals.handleBounds ?? { source: null, target: null };
+    const h = own?.find((x) => x.id === id) ?? (id === null ? own?.[0] : undefined) ?? others?.find((x) => x.id === id);
+    if (!node || !h) return undefined;
+    const { x, y } = node.internals.positionAbsolute;
+    return { nodeId, id, type, position: h.position, x: x + h.x + h.width / 2, y: y + h.y + h.height / 2 };
+  }
+
+  /** Makes a connection from a handle, or moves the end of an edge. */
+  private connect(ev: PointerEvent, handle: HTMLElement | undefined, moved?: Reconnection): Gesture {
     const f = this.flow;
     const bounds = f.container.getBoundingClientRect();
-    const from = this.describe(handle);
-    const fromNode = f.getNode(from.nodeId)!;
+    const from = moved ? moved.from : this.describe(handle!);
+    const fromNode = f.getInternalNode(from.nodeId)!;
     const type: HandleType = from.type;
     let started = false;
     let last = ev;
@@ -372,9 +478,13 @@ export class Input {
     };
     const begin = () => {
       started = true;
-      handle.classList.add('connectingfrom');
+      handle?.classList.add('connectingfrom');
       f.container.classList.add('connecting');
-      f.overlay.append(this.line);
+      if (moved) f.liftEdge(moved.edge.id, moved.onGpu);
+      if (!f.options.ownConnectionLine) f.overlay.append(this.line);
+      this.line.removeAttribute('style');
+      if (f.options.connectionLineStyle) dress(this.line, f.options.connectionLineStyle);
+      if (moved) f.options.onReconnectStart?.(ev, moved.edge, type);
       f.options.onConnectStart?.(ev, { nodeId: from.nodeId, handleId: from.id, handleType: type });
       this.startLoop(() => {
         if (f.options.autoPanOnConnect === false) return;
@@ -402,12 +512,12 @@ export class Input {
       const valid = result?.valid ?? false;
       mark(el, valid);
       const pointer = f.screenToFlowPosition({ x: last.clientX, y: last.clientY });
-      const { x, y } = handle.isConnected ? this.describe(handle) : from;
+      const { x, y } = handle?.isConnected ? this.describe(handle) : from;
       this.publish({
-        isValid: valid ? true : near ? false : null,
+        inProgress: true, isValid: valid ? true : near ? false : null,
         from: { x, y }, fromHandle: from, fromPosition: from.position, fromNode,
         to: valid ? { x: result!.to.x, y: result!.to.y } : pointer, toHandle: result?.to ?? null,
-        toPosition: valid ? result!.to.position : OPPOSITE[from.position], toNode: result ? f.getNode(result.to.nodeId)! : null, pointer,
+        toPosition: valid ? result!.to.position : OPPOSITE[from.position], toNode: result ? f.getInternalNode(result.to.nodeId)! : null, pointer,
       });
     };
     const finish = (e: PointerEvent, canceled: boolean) => {
@@ -415,14 +525,20 @@ export class Input {
       this.held = undefined;
       if (!started) return;
       this.preventClick();
-      handle.classList.remove('connectingfrom');
+      handle?.classList.remove('connectingfrom');
+      if (moved) f.liftEdge(undefined, moved.onGpu);
       f.container.classList.remove('connecting');
       mark();
       this.line.remove();
       const state = this.connection;
       this.publish(null);
-      if (!canceled && result?.valid) this.report(result.connection, handle);
-      if (state) f.options.onConnectEnd?.(e, state);
+      if (!canceled && result?.valid) {
+        if (moved) f.options.onReconnect?.(moved.edge, result.connection);
+        else this.report(result.connection, handle!);
+      }
+      if (!state) return;
+      f.options.onConnectEnd?.(e, state);
+      if (moved) f.options.onReconnectEnd?.(e, moved.edge, type, state);
     };
     if (f.options.connectionDragThreshold === 0) begin();
     return {
@@ -454,18 +570,25 @@ export class Input {
   }
 
   /** Connects by clicking one handle and then another. */
-  private clickHandle(el: HTMLElement) {
+  private clickHandle(ev: MouseEvent, el: HTMLElement) {
     if (this.flow.options.connectOnClick === false) return;
     const start = this.clickStart;
     if (!start) {
       if (!el.classList.contains('connectablestart')) return;
       this.clickStart = { el, from: this.describe(el) };
       el.classList.add('clickconnecting');
+      const { nodeId, id, type } = this.clickStart.from;
+      this.flow.options.onClickConnectStart?.(ev, { nodeId, handleId: id, handleType: type });
       return;
     }
     this.clearClickStart();
     const r = this.check(start.from, el, start.el);
     if (r.valid) this.report(r.connection, start.el);
+    const { from } = start;
+    this.flow.options.onClickConnectEnd?.(ev, {
+      inProgress: true, isValid: r.valid, from: { x: from.x, y: from.y }, fromHandle: from, fromPosition: from.position, fromNode: this.flow.getInternalNode(from.nodeId)!,
+      to: { x: r.to.x, y: r.to.y }, toHandle: r.to, toPosition: r.to.position, toNode: this.flow.getInternalNode(r.to.nodeId) ?? null, pointer: this.flow.screenToFlowPosition({ x: ev.clientX, y: ev.clientY }),
+    });
   }
   private clearClickStart() {
     this.clickStart?.el.classList.remove('clickconnecting');
@@ -486,7 +609,7 @@ export class Input {
     const target = ev.composedPath()[0] as HTMLElement;
     if (!f.surface.contains(target) || target === this.selectionBox) return;
     const handle = target.closest<HTMLElement>(HANDLE);
-    if (handle) this.clickHandle(handle);
+    if (handle) this.clickHandle(ev, handle);
     const el = target.closest<HTMLElement>('.react-flow__node');
     if (el) {
       const slot = f.slotOf(el.dataset.id);
@@ -498,26 +621,72 @@ export class Input {
     const drawn = target.closest<SVGElement>('.react-flow__edge');
     // A press on one element released on another clicks their shared parent, the surface.
     if (target !== f.pane && target !== f.surface && !drawn) return;
-    const p = this.point(ev);
-    const index = drawn ? f.edgeIndex(drawn.dataset.id) : f.edgeIndexAt(p.x, p.y);
-    if (index !== undefined) {
-      const edge = f.edgeAt(index);
-      if (edge.selectable ?? o.elementsSelectable ?? true) {
-        this.showSelection(false);
-        f.emit(f.readChanges(f.e.bf_click_edge(f.h, index, this.multi(ev) ? 1 : 0)));
-      }
-      return o.onEdgeClick?.(ev, edge);
-    }
+    const index = drawn ? f.edgeIndex(drawn.dataset.id) : this.edgeUnder(ev);
+    // Pressed on one thing and released on another: that is no click on either, nor on the pane unless one of them is that.
+    const pressed = this.pressed as Element | undefined;
+    if (target === f.surface && (index !== undefined || this.pressedEdge !== undefined || pressed?.closest('.react-flow__node'))) return;
+    if (target === f.pane && index !== undefined && this.pressedEdge !== index) return;
+    if (index !== undefined) return this.edgeClicked(ev, f.edgeAt(index).id);
     this.clearClickStart();
     o.onPaneClick?.(ev);
     this.showSelection(false);
     f.emit(f.readChanges(f.e.bf_select_none(f.h)));
   }
 
+  edgeClicked(ev: MouseEvent, id: string) {
+    const f = this.flow;
+    const index = f.edgeIndex(id);
+    if (index === undefined) return;
+    const edge = f.edgeAt(index);
+    if (f.rules.selectable(edge)) {
+      this.showSelection(false);
+      f.emit(f.readChanges(f.e.bf_click_edge(f.h, index, this.multi(ev) ? 1 : 0)));
+    }
+    f.options.onEdgeClick?.(ev, edge);
+  }
+
+  /** Edges that the Tab key reaches, in the order of the list. Those that the host draws stand apart in the page. */
+  private tabStops() {
+    const f = this.flow;
+    return [...f.viewportEl.querySelectorAll<SVGElement>('.react-flow__edge[tabindex]')].map((el) => ({ el, at: f.edgeIndex(el.dataset.id) ?? 0 })).sort((a, b) => a.at - b.at).map((s) => s.el);
+  }
+  private tabOverEdges(ev: KeyboardEvent, from: SVGElement) {
+    if (!this.flow.getDrawnEdges().length) return;
+    const stops = this.tabStops();
+    const next = stops[stops.indexOf(from) + (ev.shiftKey ? -1 : 1)];
+    if (next) {
+      ev.preventDefault();
+      return next.focus({ preventScroll: true });
+    }
+    // Leave from the edge that is outermost in the page, so that the browser goes on from there.
+    const inPage = [...stops].sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    inPage.at(ev.shiftKey ? 0 : -1)!.focus({ preventScroll: true });
+  }
+  /** The first edge that the Tab key reaches is the first in the list, or the last when going back. */
+  private edgeFocused = (ev: FocusEvent) => {
+    const el = (ev.target as Element).closest<SVGElement>('.react-flow__edge');
+    if (!el || this.tabbed === undefined || (ev.relatedTarget as Element | null)?.closest?.('.react-flow__edge') || !this.flow.getDrawnEdges().length) return;
+    const first = this.tabStops().at(this.tabbed ? -1 : 0);
+    if (first !== el) first?.focus({ preventScroll: true });
+  };
+  /** Whether Shift is down with the Tab key that is moving the focus. */
+  private tabbed?: boolean;
+
   keydown(ev: KeyboardEvent) {
     const f = this.flow;
     const target = ev.composedPath()[0] as HTMLElement;
     if (f.options.disableKeyboardA11y || isTyping(target)) return;
+    const line = target.closest<SVGElement>('.react-flow__edge');
+    if (line && ev.key === 'Tab') return this.tabOverEdges(ev, line);
+    const index = line ? f.edgeIndex(line.dataset.id) : undefined;
+    if (index !== undefined && ['Enter', ' ', 'Escape'].includes(ev.key)) {
+      const edge = f.edgeAt(index);
+      if (!f.rules.selectable(edge)) return;
+      if (ev.key === ' ') ev.preventDefault();
+      if (ev.key !== 'Escape') return f.emit(f.readChanges(f.e.bf_click_edge(f.h, index, this.multi(ev) ? 1 : 0)));
+      if (edge.selected) f.emit({ nodes: [], edges: [{ id: edge.id, type: 'select', selected: false }] });
+      return line!.blur();
+    }
     const slot = f.slotOf(target.closest<HTMLElement>('.react-flow__node')?.dataset.id);
     const node = slot === undefined ? undefined : f.nodeAt(slot);
     if (slot !== undefined && node && ['Enter', ' ', 'Escape'].includes(ev.key) && f.isSelectable(node)) {
@@ -542,9 +711,16 @@ export class Input {
   private wheel = (ev: WheelEvent) => {
     const f = this.flow;
     const o = f.options;
-    if ((ev.target as Element).closest('.nowheel')) return;
-    const zoom = ev.ctrlKey ? o.zoomOnPinch !== false : !o.panOnScroll && o.zoomOnScroll !== false;
-    if (!zoom && !o.panOnScroll) return;
+    if (ev.target === f.pane) o.onPaneScroll?.(ev);
+    if ((ev.target as Element).closest(`.${o.noWheelClassName ?? 'nowheel'}`)) {
+      // Pinching would zoom the page.
+      if (ev.ctrlKey) ev.preventDefault();
+      return;
+    }
+    const zoomKey = !ev.ctrlKey && this.holds(o.zoomActivationKeyCode, ev, isMac() ? 'Meta' : 'Control');
+    const pan = (o.panOnScroll || this.panKey()) && !zoomKey;
+    const zoom = zoomKey || (ev.ctrlKey ? o.zoomOnPinch !== false : !pan && o.zoomOnScroll !== false);
+    if (!zoom && !pan) return;
     if (o.preventScrolling !== false || ev.ctrlKey) ev.preventDefault();
     f.stopAnimation();
     const p = this.point(ev);
@@ -554,35 +730,210 @@ export class Input {
     } else {
       const k = (ev.deltaMode === 1 ? 20 : 1) * (o.panOnScrollSpeed ?? 0.5);
       // Shift turns a vertical wheel sideways, except on macOS, which already does so.
-      const [dx, dy] = ev.shiftKey && !isMac() ? [ev.deltaY, 0] : [ev.deltaX, ev.deltaY];
+      const mode = o.panOnScrollMode ?? 'free';
+      const [dx, dy] = ev.shiftKey && !isMac() && mode !== 'vertical' ? [mode === 'horizontal' ? 0 : ev.deltaY, 0]
+        : [mode === 'vertical' ? 0 : ev.deltaX, mode === 'horizontal' ? 0 : ev.deltaY];
       f.e.bf_pan_by(f.h, -dx * k, -dy * k, f.width, f.height);
     }
-    if (!this.wheelEnd) o.onMoveStart?.(ev, f.wanted);
-    if (f.viewChanged()) o.onMove?.(ev, f.wanted);
+    if (!this.wheelEnd) f.reportMove('Start', ev);
+    if (f.viewChanged()) f.reportMove('', ev);
     clearTimeout(this.wheelEnd);
-    this.wheelEnd = window.setTimeout(() => { this.wheelEnd = 0; f.options.onMoveEnd?.(ev, f.wanted); }, 150);
+    this.wheelEnd = window.setTimeout(() => { this.wheelEnd = 0; f.reportMove('End', ev); }, 150);
   };
 
   private doubleClick = (ev: MouseEvent) => {
     const f = this.flow;
     const target = ev.composedPath()[0] as HTMLElement;
     const node = f.getNode(target.closest<HTMLElement>('.react-flow__node')?.dataset.id ?? '');
-    if (f.options.zoomOnDoubleClick === false || target.closest('.nopan,.react-flow__edge') || (node && f.isDraggable(node))) return;
+    if (f.options.zoomOnDoubleClick === false || target.closest(`.${f.options.noPanClassName ?? 'nopan'},.react-flow__edge`) || (node && f.isDraggable(node))) return;
     const { x, y, zoom } = f.getViewport();
     const p = this.point(ev);
     const next = Math.min(f.options.maxZoom ?? 2, Math.max(f.options.minZoom ?? 0.5, zoom * (ev.shiftKey ? 0.5 : 2)));
     f.setViewport({ x: p.x - ((p.x - x) / zoom) * next, y: p.y - ((p.y - y) / zoom) * next, zoom: next }, { duration: 200 });
   };
 
+  /** What an event happened on. */
+  private hit(ev: MouseEvent): Hit {
+    const f = this.flow;
+    const target = ev.composedPath()[0] ?? ev.target;
+    if (!(target instanceof Element) || !f.surface.contains(target)) return undefined;
+    if (target === this.selectionBox) return 'selection';
+    const node = f.getNode(target.closest<HTMLElement>('.react-flow__node')?.dataset.id ?? '');
+    if (node) return { node };
+    const drawn = target.closest<SVGElement>('.react-flow__edge');
+    if (!drawn && target !== f.pane) return undefined;
+    const p = this.point(ev);
+    const index = drawn ? f.edgeIndex(drawn.dataset.id) : this.edgeUnder(ev);
+    return index === undefined ? 'pane' : { edge: f.edgeAt(index) };
+  }
+
+  doubleClicked(ev: MouseEvent) {
+    const o = this.flow.options;
+    if (!o.onNodeDoubleClick && !o.onEdgeDoubleClick) return;
+    const on = this.hit(ev);
+    if (typeof on !== 'object') return;
+    if ('node' in on) o.onNodeDoubleClick?.(ev, on.node); else o.onEdgeDoubleClick?.(ev, on.edge);
+  }
+
+  contextMenu(ev: MouseEvent) {
+    const o = this.flow.options;
+    const on = this.hit(ev);
+    if (on === 'selection') return o.onSelectionContextMenu?.(ev, this.flow.getNodes().filter((n) => n.selected));
+    // The right button pans, so its menu would be in the way.
+    if (on === 'pane') return Array.isArray(o.panOnDrag) && o.panOnDrag.includes(2) ? ev.preventDefault() : o.onPaneContextMenu?.(ev);
+    if (!on) return;
+    if ('node' in on) o.onNodeContextMenu?.(ev, on.node); else o.onEdgeContextMenu?.(ev, on.edge);
+  }
+
   private hoverMove = (ev: PointerEvent) => {
     this.hover = ev;
+    const target = ev.composedPath()[0];
     if (!this.gesture) this.flow.invalidateHover(() => {
       const e = this.hover!;
       const p = this.point(e);
-      const over = e.target === this.flow.pane && !this.gesture && this.flow.edgeIndexAt(p.x, p.y) !== undefined;
-      this.flow.pane.classList.toggle('over-edge', over);
+      const f = this.flow;
+      const o = f.options;
+      const index = target === f.pane && !this.gesture ? this.edgeUnder(e) : undefined;
+      f.pane.classList.toggle('over-edge', index !== undefined);
+      f.pane.classList.toggle('over-end', index !== undefined && !!o.onReconnect && !!this.endAt(index, f.screenToFlowPosition({ x: e.clientX, y: e.clientY })));
+      if (!HOVERS.some((k) => o[k])) return;
+      // The event has been delivered by now, and with that it has lost its path.
+      const element = target instanceof Element ? target : undefined;
+      const node = f.getNode(element?.closest<HTMLElement>('.react-flow__node')?.dataset.id ?? '');
+      const drawn = element?.closest<SVGElement>('.react-flow__edge');
+      const at = drawn ? f.edgeIndex(drawn.dataset.id) : index;
+      this.hovers(e, node ? { node } : at !== undefined ? { edge: f.edgeAt(at) } : target === f.pane ? 'pane' : undefined);
     });
   };
+
+  /** Reports what the pointer left, entered and moved over. */
+  private hovers(ev: PointerEvent, now: Hit) {
+    const o = this.flow.options;
+    const was = this.over;
+    this.over = now;
+    const key = (h: Hit) => (typeof h === 'object' ? ('node' in h ? `n${h.node.id}` : `e${h.edge.id}`) : h);
+    const tell = (h: Hit, what: 'Enter' | 'Move' | 'Leave') => {
+      if (h === 'pane') o[`onPaneMouse${what}`]?.(ev);
+      else if (typeof h !== 'object') return;
+      else if ('node' in h) o[`onNodeMouse${what}`]?.(ev, h.node);
+      else o[`onEdgeMouse${what}`]?.(ev, h.edge);
+    };
+    // Nodes and edges lie on the pane: the pointer doesn't leave it by moving onto one.
+    const inside = now !== undefined;
+    if (inside && !this.inside) tell('pane', 'Enter');
+    if (key(was) !== key(now)) {
+      if (was !== 'pane') tell(was, 'Leave');
+      if (now !== 'pane') tell(now, 'Enter');
+    }
+    if (now !== 'pane') tell(now, 'Move');
+    if (inside) tell('pane', 'Move');
+    else if (this.inside) tell('pane', 'Leave');
+    this.inside = inside;
+  }
+
+  /** Brings a node into view when the Tab key reaches it. */
+  private focused = (ev: FocusEvent) => {
+    const f = this.flow;
+    const el = ev.target as HTMLElement;
+    if (f.options.disableKeyboardA11y || f.options.autoPanOnNodeFocus === false || !el.classList.contains('react-flow__node') || !el.matches(':focus-visible')) return;
+    const r = f.getRect(el.dataset.id!);
+    if (!r) return;
+    const { x, y, zoom } = f.getViewport();
+    const [left, top] = [r.x * zoom + x, r.y * zoom + y];
+    if (left < f.width && top < f.height && left + r.width * zoom > 0 && top + r.height * zoom > 0) return;
+    void f.setCenter(r.x + r.width / 2, r.y + r.height / 2, { zoom });
+  };
+
+  // ── Resizing ────────────────────────────────────────────────────────────────────────────────
+
+  private resize(ev: PointerEvent, first: FlowNode, o: ResizeOptions): Gesture {
+    const f = this.flow;
+    const { id } = first;
+    const where = o.position ?? 'bottom-right';
+    const across = where.includes('left') ? -1 : where.includes('right') ? 1 : 0;
+    const down = where.includes('top') ? -1 : where.includes('bottom') ? 1 : 0;
+    const pointer = (e: PointerEvent) => f.instance.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+    const node = f.getInternalNode(id)!;
+    const { width = 0, height = 0 } = node.measured;
+    const [ox, oy] = node.origin ?? f.options.nodeOrigin ?? [0, 0];
+    const parent = node.parentId ? f.getInternalNode(node.parentId) : undefined;
+    const base = parent?.internals.positionAbsolute ?? { x: 0, y: 0 };
+    const at = node.internals.positionAbsolute;
+    let now: ResizeParams = { width, height, x: at.x - base.x + ox * width, y: at.y - base.y + oy * height };
+    const start = { ...now };
+    const p0 = pointer(ev);
+
+    const outer = Array.isArray(node.extent) ? node.extent.flat() : parent && node.extent === 'parent' ? [0, 0, parent.measured.width ?? 0, parent.measured.height ?? 0] : [-Infinity, -Infinity, Infinity, Infinity];
+    const inner = [Infinity, Infinity, -Infinity, -Infinity];
+    let children = f.getNodes().filter((n) => n.parentId === id).map((n) => ({ id: n.id, position: { ...n.position } }));
+    for (const { id: child } of children) {
+      const c = f.getInternalNode(child)!;
+      if (c.extent !== 'parent' && !c.expandParent) continue;
+      const [x, y] = [now.x + c.internals.positionAbsolute.x - at.x, now.y + c.internals.positionAbsolute.y - at.y];
+      inner[0] = Math.min(inner[0], x); inner[1] = Math.min(inner[1], y);
+      inner[2] = Math.max(inner[2], x + (c.measured.width ?? 0)); inner[3] = Math.max(inner[3], y + (c.measured.height ?? 0));
+    }
+    this.held = id;
+    o.onResizeStart?.(ev, { ...now });
+
+    const move = (e: PointerEvent) => {
+      const current = f.getNode(id);
+      if (!current) return;
+      const p = pointer(e);
+      f.small.f64(29).set([start.x, start.y, start.width, start.height, p0.x, p0.y, across, down, o.minWidth ?? 10, o.maxWidth ?? Number.MAX_VALUE, o.minHeight ?? 10, o.maxHeight ?? Number.MAX_VALUE,
+        o.keepAspectRatio ? 1 : 0, ox, oy, ...outer, ...inner, p.x, p.y]);
+      f.e.bf_resize(f.small.ptr, 25, f.small.ptr + 200, 4);
+      const [x, y, w, h] = f.small.f64(29).subarray(25);
+      const was = now;
+      const [wider, higher] = [w !== was.width, h !== was.height];
+      if (!wider && !higher) return;
+      const [movesX, movesY] = [x !== was.x && wider, y !== was.y && higher];
+      const moves = movesX || movesY || ox === 1 || oy === 1;
+      const next = {
+        x: movesX ? x : was.x, y: movesY ? y : was.y,
+        width: wider && o.resizeDirection !== 'vertical' ? w : was.width, height: higher && o.resizeDirection !== 'horizontal' ? h : was.height,
+      };
+      // Children stay where they are on screen.
+      const shifted = moves ? children.map((c) => ({ id: c.id, position: { x: c.position.x - (x - was.x) + ox * (w - was.width), y: c.position.y - (y - was.y) + oy * (h - was.height) } })) : children;
+      const placed = { ...next };
+      const shift = { x: 0, y: 0 };
+      if (parent && node.expandParent && moves) {
+        for (const [k, limit] of [['x', ox * next.width], ['y', oy * next.height]] as const) {
+          if (!next[k] || next[k] >= limit) continue;
+          // The parent grows to that side instead, which moves everything in it.
+          shift[k] = limit - next[k];
+          next[k] = limit;
+        }
+      }
+      const sign = (d: number, flip: boolean) => (d ? Math.sign(d) * (flip ? -1 : 1) : 0);
+      const direction = [sign(next.width - was.width, across < 0), sign(next.height - was.height, down < 0)];
+      if (o.shouldResize?.(e, { ...next, direction }) === false) return;
+      now = next;
+      start.x += shift.x;
+      start.y += shift.y;
+      children = shifted;
+      o.onResize?.(e, { ...next, direction });
+
+      const changes: NodeChange[] = [];
+      const dimensions = { width: next.width, height: next.height };
+      if (node.expandParent && parent) {
+        const slot = f.slotOf(id)!;
+        changes.push(...f.growAround({ ...current, position: { x: placed.x, y: placed.y }, ...dimensions, measured: dimensions }).filter((c) => c.id !== id));
+        f.writeAhead(slot);
+      }
+      if (moves) changes.push({ id, type: 'position', position: { x: next.x, y: next.y } });
+      changes.push({ id, type: 'dimensions', resizing: true, setAttributes: o.resizeDirection === 'horizontal' ? 'width' : o.resizeDirection === 'vertical' ? 'height' : true, dimensions });
+      if (moves) for (const c of children) changes.push({ id: c.id, type: 'position', position: c.position });
+      f.emit({ nodes: changes, edges: [] });
+    };
+    const end = (e: PointerEvent) => {
+      this.held = undefined;
+      if (e.clientX !== ev.clientX || e.clientY !== ev.clientY) this.preventClick();
+      o.onResizeEnd?.(e, { ...now });
+      f.emit({ nodes: [{ id, type: 'dimensions', resizing: false, dimensions: { width: now.width, height: now.height } }], edges: [] });
+    };
+    return { move, end, cancel: end };
+  }
 
   /** Runs with every drawn frame. */
   frame() {

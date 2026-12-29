@@ -202,3 +202,37 @@ test "zoomed far out, nodes are drawn without bodies but still react" {
     let b: bf.Rect = r.s.c.rect_of(10) ?? bf.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     assert near(b.x, 200.0)
 }
+
+fn Rig.at(r: Rig, key: u64) -> bf.Rect { r.s.c.rect_of(key) ?? bf.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+fn strokes_with(arrow: Arrow, arrow_back: Arrow) -> u64 {
+    let r: Rig = rig()
+    r.s.c.add_edge(EdgeSpec { source: 20, target: 10, kind: .Straight, arrow, arrow_back })
+    r.show()
+    r.w.slab.v.decl.strokes.len()
+}
+
+test "arranging puts a target below its source, and a group around its nodes" {
+    let r: Rig = rig()
+    r.s.c.add_node(NodeSpec { key: 40, x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, [])
+    r.s.c.add_nodes([NodeSpec { key: 41, x: 0.0, y: 0.0, parent: 40 }, NodeSpec { key: 42, x: 0.0, y: 0.0, parent: 40 }], [input(.Top), output(.Bottom)])
+    r.s.c.add_edges([EdgeSpec { source: 41, target: 42 }, EdgeSpec { source: 20, target: 41 }])
+    r.s.c.arrange(bf.LayoutOptions {})
+    assert r.at(10).y + r.at(10).h < r.at(20).y
+    assert r.at(20).y + r.at(20).h < r.at(41).y
+    assert r.at(41).y + r.at(41).h < r.at(42).y
+    for key in [41u64, 42] {
+        assert r.at(key).x > r.at(40).x && r.at(key).x + r.at(key).w < r.at(40).x + r.at(40).w
+        assert r.at(key).y > r.at(40).y && r.at(key).y + r.at(key).h < r.at(40).y + r.at(40).h
+    }
+    // The edge between them still starts at its port.
+    let q: bf.Ends = r.s.c.flow.ends(r.s.c.flow.edges[1]) ?? bf.Ends { a: bf.Pt { x: 0.0, y: 0.0 }, sa: .Left, b: bf.Pt { x: 0.0, y: 0.0 }, sb: .Left }
+    assert near(q.a.y, r.at(41).y + r.at(41).h + PORT_SIZE / 2.0)
+}
+
+test "arrowheads add their strokes at the ends that have one" {
+    let bare: u64 = strokes_with(.None, .None)
+    assert strokes_with(.Open, .None) == bare + 2
+    assert strokes_with(.Closed, .None) == bare + 4
+    assert strokes_with(.Open, .Open) == bare + 4
+}

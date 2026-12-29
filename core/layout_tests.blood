@@ -199,3 +199,40 @@ test "a line to a small box beside a tall one goes straight past the tall one" {
     assert std.f64.abs(l.bends[0].y - l.y[1]) < 0.01
     assert l.y[5] > l.y[1] + 40.0
 }
+
+/// How many pairs of edges cross, taken as straight lines from bend to bend.
+fn crossed(c: Case, l: Layout) -> u64 {
+    let from: Vec<Bend> = []
+    let to: Vec<Bend> = []
+    let at: u64 = 0
+    for e in 0..c.links.len() {
+        let s: u64 = c.links[e].s.to_u64()
+        let t: u64 = c.links[e].t.to_u64()
+        let p: Bend = Bend { edge: e.to_u32(), parent: NONE, stage: 0, x: l.x[s] + l.w[s] / 2.0, y: l.y[s] + l.h[s] }
+        while at < l.bends.len() && l.bends[at].edge == e.to_u32() {
+            from.push(p)
+            to.push(l.bends[at])
+            p = l.bends[at]
+            at += 1
+        }
+        from.push(p)
+        to.push(Bend { edge: e.to_u32(), parent: NONE, stage: 0, x: l.x[t] + l.w[t] / 2.0, y: l.y[t] })
+    }
+    let n: u64 = 0
+    for i in 0..from.len() {
+        for j in 0..i { if from[i].edge != from[j].edge && meet(from[i], to[i], from[j], to[j]) { n += 1 } }
+    }
+    n
+}
+fn turn(a: Bend, b: Bend, c: Bend) -> f64 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+fn meet(a: Bend, b: Bend, c: Bend, d: Bend) -> bool { turn(a, b, c) * turn(a, b, d) < -0.001 && turn(c, d, a) * turn(c, d, b) < -0.001 }
+
+test "edges between groups leave and enter in an order that doesn't cross" {
+    // Two groups of three; the edges between them are listed so that they would all cross.
+    let c: Case = Case {
+        w: [0.0, 0.0, 60.0, 60.0, 60.0, 60.0, 60.0, 60.0], h: [0.0, 0.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0]
+        parent: [NONE, NONE, 0, 0, 0, 1, 1, 1]
+        links: [Link { s: 2, t: 7 }, Link { s: 3, t: 6 }, Link { s: 4, t: 5 }]
+    }
+    assert crossed(c, run(c, DOWN)) == 0
+}

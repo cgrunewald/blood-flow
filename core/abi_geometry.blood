@@ -115,3 +115,21 @@ pub fn abi_layout(nodes: [f64], edges: [f64], s: [f64], mut out: [f64]) -> u32 {
     }
     l.bends.len().to_u32()
 }
+
+/// Resizes a node, without a flow. `s`: position and size at the start, pointer at the start, side
+/// across and down (-1, 0 or 1), least and greatest width, the same for height, whether to keep the
+/// proportions, origin, the box it stays in, the box it stays around, pointer now. Writes x, y, width, height.
+@export("bf_resize")
+pub fn abi_resize(s: [f64], mut out: [f64]) {
+    let r: Resize = Resize {
+        x: s[0], y: s[1], w: s[2], h: s[3], px: s[4], py: s[5], ratio: s[2] / s[3], side_x: s[6], side_y: s[7]
+        min_w: s[8], max_w: s[9], min_h: s[10], max_h: s[11], keep_ratio: s[12] != 0.0, ox: s[13], oy: s[14]
+        outer: Extent { x0: s[15], y0: s[16], x1: s[17], y1: s[18] }
+        inner: Extent { x0: s[19], y0: s[20], x1: s[21], y1: s[22] }
+    }
+    let b: Rect = r.to(Pt { x: s[23], y: s[24] })
+    out[0] = b.x
+    out[1] = b.y
+    out[2] = b.w
+    out[3] = b.h
+}

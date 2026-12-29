@@ -1,0 +1,13 @@
+/* The look of nodes, handles and groups that React Flow has by default. Optional. */
+.react-flow { --bf-ink: light-dark(#1a192b, #bebebe) }
+.react-flow__node-default, .react-flow__node-input, .react-flow__node-output, .react-flow__node-group {
+  width: 150px; padding: 10px; font-size: 12px; text-align: center;
+  color: var(--xy-node-color, light-dark(CanvasText, #f8f8f8)); background-color: var(--xy-node-background-color, light-dark(#fff, #1e1e1e));
+  border: var(--xy-node-border, 1px solid light-dark(#1a192b, #3c3c3c)); border-radius: var(--xy-node-border-radius, 3px) }
+.react-flow__node-group { background-color: var(--xy-node-group-background-color, rgba(240, 240, 240, .25)) }
+.react-flow__node:is(.react-flow__node-default, .react-flow__node-input, .react-flow__node-output, .react-flow__node-group).selectable:hover {
+  box-shadow: var(--xy-node-boxshadow-hover, 0 1px 4px 1px light-dark(rgba(0, 0, 0, .08), rgba(255, 255, 255, .08))) }
+.react-flow__node:is(.react-flow__node-default, .react-flow__node-input, .react-flow__node-output, .react-flow__node-group).selectable:is(.selected, :focus) {
+  outline: none; box-shadow: var(--xy-node-boxshadow-selected, 0 0 0 .5px light-dark(#1a192b, #999)) }
+.react-flow__handle { width: 6px; height: 6px; border-radius: 100%;
+  background-color: var(--xy-handle-background-color, var(--bf-ink)); border: 1px solid var(--xy-handle-border-color, light-dark(#fff, #1e1e1e)) }

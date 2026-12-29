@@ -1,0 +1,94 @@
+/// Resizing a node by one of its sides or corners. Ported from @xyflow/system 1.0.2 (MIT, see
+/// THIRD-PARTY-NOTICES.md), keeping its order of operations.
+namespace bf
+
+/// A resize in progress. `x`, `y`, `w`, `h` and the pointer are those at its start; `x`, `y` are the
+/// node's position, which lies `ox`, `oy` of its size into the node.
+@derive(Copy)
+pub struct Resize {
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+    pub px: f64
+    pub py: f64
+    pub ratio: f64
+    /// The side being dragged: -1 left or top, 1 right or bottom, 0 neither.
+    pub side_x: f64
+    pub side_y: f64
+    pub min_w: f64 = 10.0
+    pub max_w: f64 = std.f64.INFINITY
+    pub min_h: f64 = 10.0
+    pub max_h: f64 = std.f64.INFINITY
+    pub keep_ratio: bool = false
+    pub ox: f64 = 0.0
+    pub oy: f64 = 0.0
+    /// The node stays inside `outer`, and around `inner`.
+    pub outer: Extent = EVERYWHERE
+    pub inner: Extent = NOWHERE
+}
+
+fn short_of(v: f64, bound: f64) -> f64 { std.f64.max(0.0, bound - v) }
+fn past(v: f64, bound: f64) -> f64 { std.f64.max(0.0, v - bound) }
+fn off_size(v: f64, least: f64, most: f64) -> f64 { std.f64.max(0.0, std.f64.max(least - v, v - most)) }
+
+/// The node's new position and size with the pointer at `p`.
+pub fn Resize.to(r: Resize, p: Pt) -> Rect {
+    let wide: bool = r.side_x != 0.0
+    let tall: bool = r.side_y != 0.0
+    let left: bool = r.side_x < 0.0
+    let top: bool = r.side_y < 0.0
+    let both: bool = wide && tall
+    let dx: f64 = if wide { std.f64.floor(p.x - r.px) } else { 0.0 }
+    let dy: f64 = if tall { std.f64.floor(p.y - r.py) } else { 0.0 }
+    let w: f64 = r.w + (if left { -dx } else { dx })
+    let h: f64 = r.h + (if top { -dy } else { dy })
+    let off_x: f64 = -r.ox * r.w
+    let off_y: f64 = -r.oy * r.h
+    let cut_x: f64 = off_size(w, r.min_w, r.max_w)
+    let cut_y: f64 = off_size(h, r.min_h, r.max_h)
+
+    if left && dx < 0.0 { cut_x = std.f64.max(cut_x, short_of(r.x + dx + off_x, r.outer.x0)) }
+    if !left && dx > 0.0 { cut_x = std.f64.max(cut_x, past(r.x + w + off_x, r.outer.x1)) }
+    if top && dy < 0.0 { cut_y = std.f64.max(cut_y, short_of(r.y + dy + off_y, r.outer.y0)) }
+    if !top && dy > 0.0 { cut_y = std.f64.max(cut_y, past(r.y + h + off_y, r.outer.y1)) }
+    if left && dx > 0.0 { cut_x = std.f64.max(cut_x, past(r.x + dx, r.inner.x0)) }
+    if !left && dx < 0.0 { cut_x = std.f64.max(cut_x, short_of(r.x + w, r.inner.x1)) }
+    if top && dy > 0.0 { cut_y = std.f64.max(cut_y, past(r.y + dy, r.inner.y0)) }
+    if !top && dy < 0.0 { cut_y = std.f64.max(cut_y, short_of(r.y + h, r.inner.y1)) }
+
+    let k: f64 = r.ratio
+    if r.keep_ratio && wide {
+        cut_x = std.f64.max(cut_x, off_size(w / k, r.min_h, r.max_h) * k)
+        let grow: f64 = if left { dx } else { -dx }
+        let down: bool = (!left && !top) || (left && !top && both)
+        cut_x = std.f64.max(cut_x, if down { past(r.y + off_y + w / k, r.outer.y1) * k } else { short_of(r.y + off_y + grow / k, r.outer.y0) * k })
+        cut_x = std.f64.max(cut_x, if down { short_of(r.y + w / k, r.inner.y1) * k } else { past(r.y + grow / k, r.inner.y0) * k })
+    }
+    if r.keep_ratio && tall {
+        cut_y = std.f64.max(cut_y, off_size(h * k, r.min_w, r.max_w) / k)
+        let grow: f64 = if top { dy } else { -dy }
+        let right: bool = (!left && !top) || (top && !left && both)
+        cut_y = std.f64.max(cut_y, if right { past(r.x + h * k + off_x, r.outer.x1) / k } else { short_of(r.x + grow * k + off_x, r.outer.x0) / k })
+        cut_y = std.f64.max(cut_y, if right { short_of(r.x + h * k, r.inner.x1) / k } else { past(r.x + grow * k, r.inner.x0) / k })
+    }
+    dy = dy + (if dy < 0.0 { cut_y } else { -cut_y })
+    dx = dx + (if dx < 0.0 { cut_x } else { -cut_x })
+    if r.keep_ratio {
+        if both {
+            if w > h * k { dy = (if left != top { -dx } else { dx }) / k } else { dx = (if left != top { -dy } else { dy }) * k }
+        } else if wide {
+            dy = dx / k
+            top = left
+        } else {
+            dx = dy * k
+            left = top
+        }
+    }
+    Rect {
+        x: r.ox * dx * (if left { -1.0 } else { 1.0 }) + (if left { r.x + dx } else { r.x })
+        y: r.oy * dy * (if top { -1.0 } else { 1.0 }) + (if top { r.y + dy } else { r.y })
+        w: r.w + (if left { -dx } else { dx })
+        h: r.h + (if top { -dy } else { dy })
+    }
+}

@@ -89,3 +89,7 @@ export class EdgeChangeset<E extends FlowEdge = FlowEdge> extends Changeset<E, E
   removeForEdge(id: string) { this.removeForElement(id); }
   getNewEdges() { return this.getNewElements(); }
 }
+
+/** Applies changes to a list of nodes, given as a set of changes or as a plain list. */
+export const applyNodeChanges = <N extends FlowNode>(changes: Iterable<NodeChange>, nodes: N[]): N[] => new NodeChangeset([...changes]).applyTo(nodes) as N[];
+export const applyEdgeChanges = <E extends FlowEdge>(changes: Iterable<EdgeChange>, edges: E[]): E[] => new EdgeChangeset([...changes]).applyTo(edges) as E[];

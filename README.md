@@ -16,10 +16,11 @@
 blood-flow draws diagrams of nodes and edges. The core is written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly, and WebGPU draws the edges.
 
 - **Fast.** 10,000 nodes open in 103 ms, against 1,244 ms for [React Flow](https://reactflow.dev), and pan with less than half the work per frame. [All the numbers](#benchmarks), including the ones where React Flow wins.
+- **Automatic layout is built in.** 1,000 nodes in groups are arranged in 15 ms, against 2,054 ms for ELK and 6,507 ms for dagre, with fewer crossings than either. [How they compare](#benchmark-of-automatic-layout).
 - **Familiar.** Props, node and edge fields and CSS classes use React Flow's names. Trying it on existing code can start with changing the import.
 - **Your components are the nodes.** Any React component works, including forms, lists and nodes with hundreds of elements.
 - **React is optional.** The same core runs in plain JavaScript and in `ui`, Blood's own UI framework.
-- **Checked against the original.** 17 kinds of diagram and 71 interaction sequences run in both libraries with the same input, and the results are equal.
+- **Checked against the original.** 17 kinds of diagram and 153 interaction sequences run in both libraries with the same input, and the results are equal.
 
 ![A cloud diagram with groups inside groups](docs/nested.png)
 
@@ -120,26 +121,95 @@ A child's position is relative to its parent, and it moves with it. `extent: 'pa
 ### Hierarchies
 
 ```tsx
-const nodes = people.map((p) => ({ id: p.id, position: placeOf(p), data: { label: p.name } }));
+const nodes = people.map((p) => ({ id: p.id, position: { x: 0, y: 0 }, data: { label: p.name } }));
 const edges = people.filter((p) => p.boss).map((p) => ({ id: p.id, source: p.boss, target: p.id, type: 'step' }));
+
+<BloodFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} autoLayout fitView />
 ```
 
 ![An org chart with four levels](docs/orgchart.png)
 
-There is no automatic layout yet, so `placeOf` is yours; `layTree` in [bench/src/diagrams.ts](bench/src/diagrams.ts) is a short one for trees.
+`autoLayout` finds the positions. (The picture's come from a short function of its own, so that both libraries can draw the same thing in the tests.)
+
+### Automatic layout
+
+![Three groups and four more nodes, arranged from left to right](docs/layout.png)
+
+```tsx
+<BloodFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} autoLayout={{ direction: 'right', gap: 30 }} fitView />
+```
+
+It arranges the nodes when the diagram opens, and again when nodes, edges or sizes change. New positions arrive through `onNodesChange`, like a drag does, so your state stays the only truth. Groups are fitted around what is in them, and in between you can drag nodes as usual.
+
+Edges go around the nodes in their way, in every built-in edge type. When you drag one of an edge's nodes, the edge goes straight there until the next layout.
+
+| Option | Default | |
+|---|---|---|
+| `direction` | `'down'` | Or `'right'`, `'up'`, `'left'` |
+| `gap`, `rankGap` | 40, 60 | Between neighbours, and between one rank and the next |
+| `padding`, `titleHeight` | 24, 24 | Inside a group, and more at its top |
+| `labelSize` | estimated | `(edge) => ({ width, height })`: the room for an edge's label |
+| `handles` | `true` | Sets `sourcePosition` and `targetPosition` to suit the direction |
+
+To arrange only when asked, leave `autoLayout` out and call it, here with nodes gliding to their places:
+
+```tsx
+const { layout, fitView } = useReactFlow();
+<button onClick={async () => { await layout({ direction: 'right', duration: 300 }); fitView(); }}>Tidy up</button>
+```
+
+`flow.layout()` does the same without React, and `await layout(nodes, edges, options)` from `@blood-flow/core` works without a diagram on screen. It returns the nodes and the points that long edges should pass. Your own edge components receive their way as `route`; `getRoutedPath(type, props, props.route)` turns it into a path.
 
 ### Edges
 
 | Field | Values |
 |---|---|
-| `type` | `default` (a curve), `straight`, `step`, `smoothstep` |
+| `type` | `default` (a curve), `straight`, `step`, `smoothstep`, `simplebezier`, or one of your own |
 | `markerStart`, `markerEnd` | `{ type: 'arrow' }` or `{ type: 'arrowclosed' }`, with `color`, `width`, `height`, `strokeWidth`; or the id of your own SVG marker |
 | `label` | Text, with `labelStyle`, `labelShowBg`, `labelBgStyle`, `labelBgPadding` |
-| `style`, `className`, `animated`, `zIndex` | As in React Flow |
+| `style`, `className`, `animated`, `zIndex`, `reconnectable`, `focusable`, `interactionWidth` | As in React Flow |
 
-Curved and straight edges, with or without arrowheads, are drawn by the GPU. Stepped, labelled, animated, dashed or selected ones, and those attached to nodes in groups, are SVG. So is everything where WebGPU isn't available.
+Curved and straight edges, with or without arrowheads, are drawn by the GPU. Your own, and stepped, labelled, animated, dashed or selected ones, and those attached to nodes in groups, are SVG. So is everything where WebGPU isn't available.
 
 ![A state machine with labels and loops](docs/states.png)
+
+### Your own edges, and resizing
+
+```tsx
+import { addEdge, BaseEdge, BloodFlow, EdgeLabelRenderer, getBezierPath, NodeResizer, reconnectEdge, useReactFlow } from '@blood-flow/react';
+
+function Cut(props) {
+  const { deleteElements } = useReactFlow();
+  const [path, x, y] = getBezierPath(props);
+  return (
+    <>
+      <BaseEdge path={path} markerEnd={props.markerEnd} />
+      <EdgeLabelRenderer>
+        <button className="nodrag nopan" onClick={() => deleteElements({ edges: [{ id: props.id }] })}
+          style={{ position: 'absolute', transform: `translate(-50%, -50%) translate(${x}px, ${y}px)`, pointerEvents: 'all' }}>×</button>
+      </EdgeLabelRenderer>
+    </>
+  );
+}
+const Note = ({ data, selected }) => <div><NodeResizer isVisible={selected} minWidth={80} />{data.text}</div>;
+
+<BloodFlow edgeTypes={{ cut: Cut }} nodeTypes={{ note: Note }} onReconnect={(edge, c) => setEdges((es) => reconnectEdge(edge, c, es))} … />
+```
+
+With `onReconnect`, an edge's ends can be dragged to another handle. (Keep `edgeTypes` and `nodeTypes` outside your component, so that they stay the same objects.)
+
+### Background, map and buttons
+
+```tsx
+<BloodFlow …>
+  <Background variant="dots" gap={20} />
+  <MiniMap pannable zoomable />
+  <Controls />
+  <Panel position="top-left">Anything you like</Panel>
+</BloodFlow>
+```
+
+The minimap is one canvas instead of an SVG element per node. Without React, `createBackground`, `createMiniMap` and `createControls` make the same things. For the look of React Flow's default theme, import `@blood-flow/core/theme.css` too.
 
 ### Your own viewport, and things drawn over the diagram
 
@@ -192,15 +262,25 @@ match s.canvas.on(ev, mut cmds, |ev: bf.view.Event| -> Msg { .Flow { ev } }) {
 }
 ```
 
-[examples/native](examples/native) is a complete app, hosted in the browser by `ui.web`. Build it with `sh scripts/build-native.sh`, then serve `examples/native/dist`, for example with `pnpm --filter bench exec vite preview ../examples/native --open`. It has not been run in a native desktop window yet, and the widget has no arrowheads.
+[examples/native](examples/native) is a complete app, hosted in the browser by `ui.web`. Build it with `sh scripts/build-native.sh`, then serve `examples/native/dist`, for example with `pnpm --filter bench exec vite preview ../examples/native --open`. `canvas.arrange(bf.LayoutOptions { dir: bf.RIGHT })` arranges the nodes, and `arrow: .Closed` on an edge gives it an arrowhead. It has not been run in a native desktop window yet, and its edges don't go around nodes as they do in the browser.
 
 ## What works
 
-Dragging nodes, selections and groups; snapping, limits and auto-pan; box, Shift and Ctrl selection; connecting by dragging or clicking; deleting; keyboard movement; panning and zooming with mouse, wheel and touch; fit view; nested nodes; arrowheads and labels; a viewport you control; portals.
+- **Nodes:** dragging one, a selection or a group; resizing; snapping, limits and auto-pan; nesting; toolbars.
+- **Edges:** five built-in types and your own; arrowheads and labels; connecting by dragging or clicking; reconnecting.
+- **Around them:** automatic layout, background, minimap, controls, panels, portals.
+- **Input:** mouse, wheel, touch and keyboard; box, Shift and Ctrl selection; holding Space to pan; reaching nodes and edges with Tab; every key can be changed.
+- **From code:** `useReactFlow`, `ReactFlowProvider` and the hooks for nodes, edges, connections, selection, viewport and keys; `defaultNodes` and `defaultEdges`.
 
 ### Not there yet
 
-Automatic layout, custom edge components, reconnecting edges, resizing nodes, the minimap, controls and background, `EdgeLabelRenderer`, `useReactFlow` and React Flow's other store hooks, focusing edges with the keyboard, and holding Space to pan.
+Compared with React Flow 13.1.0:
+
+- The hooks that read its internal stores (`useNodesStore`, `useViewportStore` and the like, `useReactFlowStoreApi`), `useShallow`, and the experimental change middleware. `useViewport`, `useConnection` and `useOnSelectionChange` cover the common uses.
+- The props `ariaLabelConfig`, `zIndexMode`, `paneDragThreshold`, `connectionLineContainerStyle`, `forceColorMode`, `debug`, and `width` and `height` on the root.
+- Rendering on a server.
+
+There is one deliberate difference: `onInit` and `useReactFlow` give an object with React Flow's methods, plus `flow` for what only blood-flow has.
 
 ## How it is tested
 
@@ -210,12 +290,16 @@ React Flow 13.1.0 is the reference. The same page runs once with each library, r
 |---|---|
 | **17 kinds of diagram**: fit, drag a node, drag a container, zoom, pan, click an edge, delete a node, delete a container | All equal: node places, sizes and stacking, edge paths, arrowheads, labels, viewport, selection |
 | **Very detailed nodes**, 110 elements each, 12 steps: buttons, typing, lists, drag handles, sections that open, leaving the screen and coming back, tabbing | All equal |
-| **71 interaction sequences**: dragging, selecting, connecting, deleting, touch | All equal |
-| **Random geometry**: 20,000 each of curves, straight lines, stepped lines and fits | All equal |
+| **71 interaction sequences**: dragging, selecting, connecting, deleting, touch | All equal, with SVG edges and with WebGPU edges |
+| **82 more** for your own edges, resizing, reconnecting, keys and focus, background, minimap, controls, toolbars and the hooks | All equal, with SVG edges and with WebGPU edges |
+| **48 automatic layouts** on screen: four directions, three edge types, groups, loops and labels | No overlaps, everything inside its group, and no edge crosses a node |
+| **Random geometry**: 40,000 each of curves, straight lines, stepped lines, fits and resizes | All equal |
 
 The kinds are flowchart, org chart, mind map, nested groups, groups eight deep, swimlanes, database schema, state machine, dependency graph, network, data pipeline, class diagram, family tree, timeline, detailed nodes, a single node, and a mix of odd cases (overlaps, hidden parts, parents listed after children, edges to nothing). To look at one, build the bench pages, run `pnpm --filter bench exec vite preview --open`, and add `?diagram=nested&lib=bf` to the address, or `lib=rf` for React Flow.
 
-These comparisons run without a GPU, so that edges can be read as SVG. WebGPU edges were compared by eye in screenshots.
+The diagrams are compared without a GPU, so that edges can be read as SVG. How WebGPU edges look was compared by eye in screenshots.
+
+In a few places React Flow's own behaviour looks like a mistake, and blood-flow doesn't copy it. For example, tabbing to a node in a group that is off screen moves React Flow's view to the wrong place. The test files say where.
 
 <table><tr>
 <td><img src="docs/swimlanes.png" alt="Swimlanes"></td><td><img src="docs/mindmap.png" alt="Mind map"></td>
@@ -260,6 +344,27 @@ Up to 1,000 nodes both libraries hold the display's 60 frames a second, so what 
 
 With only visible nodes mounted, React Flow is ahead on zooming and about level on panning.
 
+### Benchmark of automatic layout
+
+React Flow has no layout of its own and points to [dagre](https://github.com/dagrejs/dagre) and [ELK](https://github.com/kieler/elkjs). The same graphs went to all three, with the same spacing. Fewer crossings are better.
+
+| Graph | Nodes | blood-flow | dagre 3.1.5 | ELK 0.12.2 |
+|---|--:|--:|--:|--:|
+| Tree | 1,000 | **0.8 ms**, 0 crossings | 117 ms, 0 | 211 ms, 0 |
+| Pipeline | 100 | **0.4 ms**, **55** crossings | 17 ms, 108 | 43 ms, 61 |
+| Pipeline | 1,000 | **6.7 ms**, **775** crossings | 1,038 ms, 1,333 | 958 ms, 835 |
+| With loops | 1,000 | **43 ms**, **1,032** crossings | 1,140 ms, 1,567 | 1,089 ms, 1,314 |
+| In groups | 30 | **0.2 ms**, 9.5 crossings | 10 ms, 25 | 20 ms, **6.4** |
+| In groups | 100 | **1.1 ms**, **74** crossings | 76 ms, 146 | 115 ms, 82 |
+| In groups | 1,000 | **15 ms**, **880** crossings | 6,507 ms, 1,785 | 2,054 ms, 1,091 |
+| Pipeline | 3,000 | **26 ms**, **2,160** crossings | 16,590 ms, 3,708 | 3,567 ms, 2,518 |
+
+blood-flow is fastest everywhere and has the fewest crossings in every row but two: trees, where nobody has any, and small diagrams in groups, where **ELK draws the better picture**. With many loops at 3,000 nodes its edges are also longer than the others'. ELK has many more settings and kinds of layout; blood-flow has this one.
+
+The graphs are random, with fixed seeds: 10 per size up to 100 nodes and one at 1,000 and above. Times are the fastest of several runs in Node, with each engine in a process of its own, and leave out drawing. dagre and ELK ran with their usual settings for layered graphs, on the main thread as blood-flow does; both can also run in a worker, and blood-flow's can't yet. All sizes, with areas and edge lengths, are in [bench/results/layout.md](bench/results/layout.md).
+
+In a page with WebGPU, a pipeline of 1,000 nodes is loaded, measured, arranged and on screen after about 250 ms, and 3,000 nodes after about 870 ms. Panning then takes about 1 ms a frame at zoom 1. With all 1,000 nodes in view at once it takes 15 ms, and with 3,000 it takes 120 ms, which is too slow to be smooth.
+
 ### How it was measured
 
 Production builds in Chromium with hardware WebGPU, a 1280×800 window on a 60 Hz display, at zoom 1. Each cell is the mean of 3 runs, with the libraries taking turns. Single runs typically land within 0.4 ms of their mean (1.3 ms at worst), so treat differences of 0.4 ms or less, which includes many of the zoom cells and all of `database` but its load time, as close to a tie. The machine was also doing light other work; the benchmark had half of its cores. Raw numbers are in [bench/results](bench/results) (`q-*`), and `node bench/run.mjs` repeats them.
@@ -278,11 +383,15 @@ pnpm --filter bench exec vite build     # the pages that everything below uses
 
 node conformance/diagrams.mjs           # kinds of diagram
 node conformance/detailed.mjs           # very detailed nodes
-node conformance/interact.mjs           # interaction sequences
+node conformance/interact.mjs           # interaction sequences; --gpu for WebGPU edges
+node conformance/features.mjs           # edges of your own, resizing, extras, hooks; --gpu
+node conformance/autolayout.mjs         # automatic layout on screen; --gpu
 node conformance/geometry.mjs           # paths and rectangles against @xyflow/system
 node conformance/vanilla.mjs            # without React
 sh scripts/build-native.sh && node conformance/native.mjs   # the all-Blood app
 
 node bench/run.mjs --diagrams nested,orgchart --sizes 1000 --zooms 1   # opens a Chromium window
+node conformance/layout.mjs             # layout against dagre and ELK
+node bench/auto.mjs                     # layout in a page
 node bench/shots.mjs                    # the pictures in this file
 ```

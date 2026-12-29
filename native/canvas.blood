@@ -36,6 +36,9 @@ pub struct NodeSpec {
 @derive(Copy, Eq)
 pub enum EdgeKind { Bezier, Straight, Step, Smooth }
 
+@derive(Copy, Eq)
+pub enum Arrow { None, Open, Closed }
+
 /// An edge. Its two ends identify it, so the same pair of ports is connected at most once.
 @derive(Copy)
 pub struct EdgeSpec {
@@ -47,11 +50,14 @@ pub struct EdgeSpec {
     pub ink: Option<ui.Color> = .None
     pub width: f32 = 1.0
     pub animated: bool = false
+    /// At the target, and at the source.
+    pub arrow: Arrow = Arrow.None
+    pub arrow_back: Arrow = Arrow.None
 }
 
 /// How an edge looks; kept beside `bf.Flow.edges`.
 @derive(Copy)
-struct Ink { ink: Option<ui.Color>, width: f32, animated: bool }
+struct Ink { ink: Option<ui.Color>, width: f32, animated: bool, arrow: Arrow, arrow_back: Arrow }
 
 @derive(Copy)
 pub struct Look {
@@ -230,7 +236,7 @@ pub fn Canvas.add_edges(mut c: Canvas, specs: [EdgeSpec]) {
             .Smooth => bf.KIND_SMOOTH
         }
         c.flow.edges.push(bf.Edge { s: a.to_u32(), t: b.to_u32(), sh: s.source_port, th: s.target_port, kind, flags: bf.SELECTABLE, color: 0, width: 0, z_index: 0.0 })
-        c.inks.push(Ink { ink: s.ink, width: s.width, animated: s.animated })
+        c.inks.push(Ink { ink: s.ink, width: s.width, animated: s.animated, arrow: s.arrow, arrow_back: s.arrow_back })
     }
     c.flow.index_edges()
 }
@@ -243,7 +249,7 @@ pub fn Canvas.edge(c: Canvas, index: u64) -> EdgeSpec {
     let e: bf.Edge = c.flow.edges[index]
     let k: Ink = c.inks[index]
     let kind: EdgeKind = if e.kind == bf.KIND_BEZIER { EdgeKind.Bezier } else if e.kind == bf.KIND_STRAIGHT { EdgeKind.Straight } else if e.kind == bf.KIND_STEP { EdgeKind.Step } else { EdgeKind.Smooth }
-    EdgeSpec { source: c.keys[e.s.to_u64()], target: c.keys[e.t.to_u64()], source_port: e.sh, target_port: e.th, kind, ink: k.ink, width: k.width, animated: k.animated }
+    EdgeSpec { source: c.keys[e.s.to_u64()], target: c.keys[e.t.to_u64()], source_port: e.sh, target_port: e.th, kind, ink: k.ink, width: k.width, animated: k.animated, arrow: k.arrow, arrow_back: k.arrow_back }
 }
 
 pub fn Canvas.selected_nodes(c: Canvas) -> Vec<u64> {
@@ -264,6 +270,33 @@ pub fn Canvas.resize_node(mut c: Canvas, key: u64, w: f64, h: f64) {
     let .Some(i) = c.slot(key) else { return }
     c.flow.set_size(i, w, h)
     c.place_ports(i)
+}
+
+/// Arranges all nodes along the direction of the edges, and fits groups around what is in them. Ports
+/// stay on their sides, so give nodes ports that suit `o.dir`.
+pub fn Canvas.arrange(mut c: Canvas, o: bf.LayoutOptions) {
+    let n: u64 = c.keys.len()
+    let parent: Vec<u32> = []
+    let group: Vec<bool> = Vec.filled<bool>(n, false)
+    for i in 0..n {
+        let p: u32 = c.flow.nodes[i].parent
+        parent.push(p)
+        if p != bf.NONE { group[p.to_u64()] = true }
+    }
+    let links: Vec<bf.Link> = []
+    for e in c.flow.edges { links.push(bf.Link { s: e.s, t: e.t }) }
+    let l: bf.Layout = bf.layout(c.flow.w, c.flow.h, parent, links, o)
+    for i in 0..n {
+        let from: bf.Pt = if parent[i] == bf.NONE { bf.Pt { x: 0.0, y: 0.0 } } else { bf.Pt { x: l.x[parent[i].to_u64()], y: l.y[parent[i].to_u64()] } }
+        c.flow.nodes[i].px = l.x[i] - from.x
+        c.flow.nodes[i].py = l.y[i] - from.y
+        if group[i] {
+            c.flow.set_size(i, l.w[i], l.h[i])
+            c.place_ports(i)
+        }
+    }
+    c.flow.place_all()
+    c.flow.index_edges()
 }
 
 /// Removes the selected nodes with everything inside them, their edges, and the selected edges.

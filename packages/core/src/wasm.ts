@@ -48,16 +48,26 @@ export interface Exports {
     centre: number, cx: number, cy: number, ptr: number, len: number): number;
   bf_fit(x: number, y: number, w: number, h: number, width: number, height: number, minZoom: number, maxZoom: number,
     top: number, right: number, bottom: number, left: number, ptr: number, len: number): void;
+  bf_resize(ptr: number, len: number, outPtr: number, outLen: number): void;
+  bf_layout(nodes: number, nodesLen: number, edges: number, edgesLen: number, s: number, sLen: number, out: number, outLen: number): number;
   bf_inside(h: bigint, x: number, y: number, w: number, ht: number, tx: number, ty: number, zoom: number, partially: number, selectable: number, ptr: number, len: number): number;
 }
 
 let loading: Promise<Exports> | undefined;
+let loaded: [Exports, Scratch] | undefined;
+
+/** The core and some memory in it, for functions that belong to no flow. */
+export function core(): [Exports, Scratch] {
+  if (!loaded) throw new Error('blood-flow: the core has not loaded yet. Wait for a flow, or for `ready()`.');
+  return loaded;
+}
 
 export function loadCore(url: string | URL): Promise<Exports> {
   return (loading ??= (async () => {
     const { instance } = await WebAssembly.instantiateStreaming(fetch(url), {});
     const e = instance.exports as unknown as Exports;
     e.__wasm_call_ctors?.();
+    loaded = [e, new Scratch(e)];
     return e;
   })());
 }

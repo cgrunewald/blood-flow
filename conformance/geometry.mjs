@@ -48,6 +48,29 @@ for (let i = 0; i < COUNT; i++) {
   compare('fit view', { r, pane, pad }, [v.x, v.y, v.zoom], [...s.f64(3)]);
 }
 
+// React Flow keeps this function to itself, so it is taken out of its source.
+const system = readFileSync(new URL('./node_modules/@xyflow/system/dist/index.js', import.meta.url), 'utf8');
+const own = (name) => { const from = system.indexOf(`\nfunction ${name}(`); return system.slice(from, system.indexOf('\n}', from) + 2); };
+const resized = new Function(`${['getLowerExtentClamp', 'getUpperExtentClamp', 'getSizeClamp', 'xor', 'getDimensionsAfterResize'].map(own).join('')}\nreturn getDimensionsAfterResize;`)();
+for (let i = 0; i < COUNT; i++) {
+  const [w, h] = [20 + rand() * 300, 20 + rand() * 300];
+  const o = [pick([0, 0, 0.5, 1]), pick([0, 0, 0.5, 1])];
+  const start = { x: coord(), y: coord(), width: w, height: h, pointerX: coord(), pointerY: coord(), aspectRatio: w / h };
+  const [sx, sy] = pick([[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]]);
+  const to = { xSnapped: start.pointerX + (rand() - 0.5) * 600, ySnapped: start.pointerY + (rand() - 0.5) * 600 };
+  const limits = { minWidth: maybe(() => rand() * 20) ?? 10, maxWidth: maybe(() => 320 + rand() * 200) ?? Number.MAX_VALUE, minHeight: maybe(() => rand() * 20) ?? 10, maxHeight: maybe(() => 320 + rand() * 200) ?? Number.MAX_VALUE };
+  const [left, top] = [start.x - o[0] * w, start.y - o[1] * h];
+  const outer = maybe(() => [[left - rand() * 200, top - rand() * 200], [left + w + rand() * 200, top + h + rand() * 200]]);
+  const inner = maybe(() => [[left + rand() * w * 0.4, top + rand() * h * 0.4], [left + w * (0.6 + rand() * 0.4), top + h * (0.6 + rand() * 0.4)]]);
+  const keep = rand() < 0.5;
+  const want = resized(start, { isHorizontal: sx !== 0, isVertical: sy !== 0, affectsX: sx < 0, affectsY: sy < 0 }, to, limits, keep, o, outer, inner);
+  s.reserve(29);
+  s.f64(29).set([start.x, start.y, w, h, start.pointerX, start.pointerY, sx, sy, limits.minWidth, limits.maxWidth, limits.minHeight, limits.maxHeight, keep ? 1 : 0, ...o,
+    ...(outer ?? [[-Infinity, -Infinity], [Infinity, Infinity]]).flat(), ...(inner ?? [[Infinity, Infinity], [-Infinity, -Infinity]]).flat(), to.xSnapped, to.ySnapped]);
+  e.bf_resize(s.ptr, 25, s.ptr + 200, 4);
+  compare('resize', { start, sx, sy, to, limits, keep, o, outer, inner }, [want.x, want.y, want.width, want.height], [...s.f64(29).subarray(25)]);
+}
+
 const N = 300;
 const h = e.bf_new();
 for (let round = 0; round < COUNT / 100; round++) {

@@ -1,0 +1,144 @@
+/** What goes beyond nodes and edges, in either library: your own edges, resizing, reconnecting, the extras and the hooks. */
+import * as bf from '@blood-flow/react';
+import * as rf from '@xyflow/react';
+import { useMemo } from 'react';
+
+const q = new URLSearchParams(location.search);
+const blood = q.get('features') === 'bf';
+const { gpu, resizer = {}, only, control, defaults, minimap, background, noExtras, nodes: patch = {}, edges: edgePatch = {}, ...options } = JSON.parse(q.get('options') ?? '{}');
+const lib: any = blood ? bf : rf;
+const { Handle: H, NodeResizer, NodeResizeControl, NodeToolbar, BaseEdge, EdgeLabelRenderer, EdgeToolbar, Background, MiniMap, Controls, ControlButton, Panel, ReactFlowProvider, getBezierPath, reconnectEdge } = lib;
+const Root: any = blood ? bf.BloodFlow : rf.ReactFlow;
+if (blood) await import('@blood-flow/core/style.css');
+else await import('@xyflow/react/dist/base.css');
+
+const log: any[] = [];
+const round = (v: number) => Math.round(v * 1e3) / 1e3;
+const box = (p: any) => ['x', 'y', 'width', 'height'].map((k) => round(p[k]));
+const resize = {
+  ...resizer,
+  onResizeStart: (_: any, p: any) => log.push(['resize start', ...box(p)]),
+  onResize: (_: any, p: any) => log.push(['resize', ...box(p), ...p.direction.map((d: number) => d + 0)]),
+  onResizeEnd: (_: any, p: any) => log.push(['resize end', ...box(p)]),
+};
+
+const Box = ({ id, data, selected }: any) => (
+  <div style={{ width: '100%', height: '100%', background: '#fff', outline: '1px solid #888' }}>
+    {id === only && (control ? <NodeResizeControl {...resize} {...control} /> : <NodeResizer {...resize} />)}
+    <NodeToolbar><button>edit {id}</button></NodeToolbar>
+    <H type="target" position="top" />{id}{data.count ?? ''}<H type="source" position="bottom" />
+    {selected && ' *'}
+  </div>
+);
+const Mine = (p: any) => {
+  const [path, x, y] = getBezierPath(p);
+  return (
+    <>
+      <BaseEdge id={p.id} path={path} markerEnd={p.markerEnd} style={p.style} />
+      <EdgeLabelRenderer><button className="nodrag nopan label" style={{ position: 'absolute', transform: `translate(-50%,-50%) translate(${x}px,${y}px)`, pointerEvents: 'all' }} onClick={() => log.push(['label', p.id])}>{p.data?.text ?? 'cut'}</button></EdgeLabelRenderer>
+      <EdgeToolbar edgeId={p.id} x={x} y={y}><b>tools</b></EdgeToolbar>
+    </>
+  );
+};
+const nodeTypes = { box: Box };
+const edgeTypes = { mine: Mine };
+const node = (id: string, x: number, y: number, more = {}) => ({ id, type: 'box', position: { x, y }, width: 100, height: 40, data: {}, ...more, ...patch[id] });
+const nodes0 = [
+  node('a', 40, 40), node('b', 240, 40), node('c', 440, 80),
+  node('group', 60, 200, { width: 300, height: 200 }), node('child', 40, 50, { parentId: 'group', extent: 'parent' }), node('free', 150, 120, { parentId: 'group' }),
+  node('big', 460, 260, { width: 220, height: 160 }), node('grow', 60, 60, { parentId: 'big', expandParent: true }),
+  node('far', 1500, 900),
+];
+const edge = (id: string, source: string, target: string, more = {}) => ({ id, source, target, ...more, ...edgePatch[id] });
+const edges0 = [edge('ab', 'a', 'b'), edge('bc', 'b', 'c', { type: 'mine', markerEnd: { type: 'arrow' } }), edge('cf', 'child', 'free', { type: 'smoothstep' }), edge('ag', 'a', 'grow', { type: 'simplebezier' })];
+
+const name = (x: any) => x?.id ?? null;
+const events = Object.fromEntries([
+  ...['onNodeDoubleClick', 'onNodeMouseEnter', 'onNodeMouseLeave', 'onNodeContextMenu', 'onEdgeDoubleClick', 'onEdgeMouseEnter', 'onEdgeMouseLeave', 'onEdgeContextMenu'].map((k) => [k, (_: any, x: any) => log.push([k, name(x)])]),
+  ...['onPaneClick', 'onPaneContextMenu', 'onPaneMouseEnter', 'onPaneMouseLeave'].map((k) => [k, () => log.push([k])]),
+]);
+
+function Outside() {
+  const it = lib.useReactFlow();
+  const connections = lib.useNodeConnections({ id: 'b' });
+  const data = lib.useNodesData(['a', 'b']);
+  const inside = lib.useInternalNode('free');
+  const connection = lib.useConnection((c: any) => (c.inProgress ? `${c.fromNode.id} ${c.fromHandle.type}` : 'idle'));
+  const zoom = lib.useViewport().zoom;
+  const ready = lib.useNodesInitialized();
+  const space = lib.useKeyPress('Space');
+  const save = lib.useKeyPress(['Control+s', 'x']);
+  if (connection !== 'idle' && log.at(-1)?.[1] !== connection) log.push(['connecting', connection]);
+  Object.assign(window, {
+    it, lib, log,
+    seen: () => ({
+      connections: connections.map((c: any) => `${c.edgeId} ${c.source} ${c.target}`).sort(), data: data.map((d: any) => [d.id, d.type, d.data]),
+      free: inside && box({ ...inside.internals.positionAbsolute, ...inside.measured }), zoom: round(zoom), ready, space, save, nodeCount: lib.useNodes.length,
+    }),
+  });
+  return null;
+}
+
+function Flow() {
+  const [nodes, setNodes] = lib.useNodesState(nodes0);
+  const [edges, setEdges] = lib.useEdgesState(edges0);
+  const handlers = useMemo(() => ({
+    onNodesChange: (cs: any) => {
+      for (const c of cs.toArray()) if (c.type === 'dimensions' && 'resizing' in c) log.push(['size', c.id, round(c.dimensions.width), round(c.dimensions.height), c.resizing]);
+        else if (c.type === 'remove' || c.type === 'add') log.push([`node ${c.type}`, c.id ?? c.item.id]);
+      if (!defaults) setNodes((ns: any) => cs.applyTo(ns));
+    },
+    onEdgesChange: (cs: any) => { if (!defaults) setEdges((es: any) => cs.applyTo(es)); },
+    onConnect: (c: any) => { log.push(['connect', c.source, c.target]); if (!defaults) setEdges((es: any) => lib.addEdge(c, es)); },
+    onConnectStart: (_: any, p: any) => log.push(['connect start', p.nodeId, p.handleType]),
+    onConnectEnd: (_: any, s: any) => log.push(['connect end', s.isValid]),
+    onReconnectStart: (_: any, e: any, type: any) => log.push(['reconnect start', e.id, type]),
+    onReconnect: (e: any, c: any) => { log.push(['reconnect', e.id, c.source, c.target]); setEdges((es: any) => reconnectEdge(e, c, es)); },
+    onReconnectEnd: (_: any, e: any, type: any, s: any) => log.push(['reconnect end', e.id, type, s.isValid]),
+    onSelectionChange: (s: any) => log.push(['selection', s.nodes.map(name).join(), s.edges.map(name).join()]),
+    onInit: (i: any) => log.push(['init', typeof i.fitView, i.getNodes().length]),
+  }), []);
+  const data = defaults ? { defaultNodes: nodes0, defaultEdges: edges0 } : { nodes, edges };
+  return (
+    <Root {...data} nodeTypes={nodeTypes} edgeTypes={edgeTypes} {...handlers} {...events} autoPanOnConnect={false} {...(blood ? { webgpu: !!gpu } : { proOptions: { hideAttribution: true } })} {...options}>
+      {!noExtras && <><Background {...background} /><Controls><ControlButton title="mine">!</ControlButton></Controls><Panel position="top-right">panel</Panel>
+        <MiniMap {...minimap} onClick={(_: any, p: any) => log.push(['map click', Math.round(p.x), Math.round(p.y)])} onNodeClick={(_: any, n: any) => log.push(['map node', n.id])} /></>}
+    </Root>
+  );
+}
+
+/** What is on screen, in terms that both libraries share. */
+Object.assign(window, {
+  state: () => {
+    const { it } = window as any;
+    const root = document.querySelector('.react-flow')!.getBoundingClientRect();
+    const at = (el: Element | null) => { if (!el) return null; const r = el.getBoundingClientRect(); return [r.x - root.x, r.y - root.y, r.width, r.height].map((v) => Math.round(v * 2) / 2); };
+    const all = (css: string) => [...document.querySelectorAll<HTMLElement>(css)];
+    // Where a dot of the background lies, modulo the distance between dots.
+    const pattern = document.querySelector('.react-flow__background pattern');
+    const phase = pattern && (() => {
+      const n = (k: string) => +(pattern.getAttribute(k) ?? 0);
+      const [, tx = 0, ty = 0] = /translate\(([-\d.e]+),\s*([-\d.e]+)\)/.exec(pattern.getAttribute('patternTransform') ?? '') ?? [];
+      const own = pattern.closest('svg')!.getBoundingClientRect();
+      const mod = (v: number, m: number) => { const r = ((v % m) + m) % m; return Math.abs(r - m) < 0.02 ? 0 : Math.round(r * 50) / 50; };
+      return [mod(own.x - root.x + n('x') + +tx, n('width')), mod(own.y - root.y + n('y') + +ty, n('height')), round(n('width')), round(n('height'))];
+    })();
+    const map = document.querySelector('.react-flow__minimap-svg');
+    return {
+      nodes: Object.fromEntries((it.getNodes() as any[]).map((n) => [n.id, [round(n.position.x), round(n.position.y), n.width, n.height, n.measured?.width ?? n.width, n.measured?.height ?? n.height, n.parentId ?? '', n.selected ? 'selected' : '', n.resizing ? 'resizing' : ''].join(' ')])),
+      edges: Object.fromEntries((it.getEdges() as any[]).map((e) => [e.id, `${e.source} ${e.target} ${e.selected ? 'selected' : ''}`])),
+      view: Object.values(it.getViewport()).map((v: any) => round(v)),
+      lines: Object.fromEntries(all('.react-flow__edge').map((e) => [e.dataset.id, [...e.querySelectorAll('.react-flow__edge-path')].filter((p) => p.checkVisibility()).map((p) => p.getAttribute('d')!.replace(/-?\d+\.\d+/g, (v) => String(round(+v)))).join().replace(/\s+/g, ' ').trim()]).sort()),
+      ends: all('.react-flow__edgeupdater').map((c) => `${c.closest<HTMLElement>('.react-flow__edge')!.dataset.id} ${c.classList.contains('react-flow__edgeupdater-source') ? 'source' : 'target'} ${at(c)}`).sort(),
+      labels: all('.label,.react-flow__edge-toolbar,.react-flow__node-toolbar').map((e) => `${e.textContent} ${at(e)}`).sort(),
+      buttons: all('.react-flow__controls-button').map((b: any) => `${b.title} ${b.disabled} ${at(b)}`),
+      panels: all('.react-flow__panel').filter((p) => !p.className.includes('attribution')).map((p) => String(at(p))).sort(),
+      map: map && [map.getAttribute('viewBox')!.split(' ').map((v) => Math.round(+v * 10) / 10).join(' '), document.querySelector('.react-flow__minimap-mask')!.getAttribute('d')!.replace(/\s+/g, ' ').replace(/-?\d+\.?\d*(e-?\d+)?/g, (v) => String(Math.round(+v * 10) / 10 + 0))],
+      phase,
+      controls: all('.react-flow__resize-control').map((c) => String(at(c))).sort(),
+      focus: ((e) => (e?.closest('.react-flow') ? e.dataset?.id ?? e.className : 'outside'))(document.activeElement as any),
+      seen: (window as any).seen(),
+    };
+  },
+});
+export const App = () => <ReactFlowProvider><Outside /><Flow /></ReactFlowProvider>;

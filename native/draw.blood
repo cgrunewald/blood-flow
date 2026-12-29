@@ -166,7 +166,8 @@ fn Canvas.stroke_edges<Msg>(c: Canvas, mut v: ui.View<Msg>, name: str, size: ui.
         let e: bf.Edge = c.flow.edges[list[k].to_u64()]
         if (c.flow.edge_z(e) > 0.0) != raised { continue }
         let .Some(q) = c.flow.ends(e) else { continue }
-        if ctx.len() + 48 > ui.canvas.CTX_STROKES {
+        // 28 moving dashes, 16 for the line under them, and 5 for each of two arrowheads.
+        if ctx.len() + 56 > ui.canvas.CTX_STROKES {
             flush(mut v, name, sheet, size, ctx)
             ctx.begin()
             ctx.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
@@ -177,6 +178,9 @@ fn Canvas.stroke_edges<Msg>(c: Canvas, mut v: ui.View<Msg>, name: str, size: ui.
         // The dashes shrink away together once a cycle, so a faint line stays underneath.
         c.stroke(mut ctx, q, e.kind, if k.animated { ui.canvas.StrokeStyle { ink: fade(st.ink, 0.35), ..st } } else { st })
         if k.animated { c.stroke_moving(mut ctx, q, e.kind, st) }
+        let straight: bool = e.kind == bf.KIND_STRAIGHT
+        c.stroke_arrow(mut ctx, k.arrow, q.b, if straight { q.a } else { ahead(q.b, q.sb) }, st)
+        c.stroke_arrow(mut ctx, k.arrow_back, q.a, if straight { q.b } else { ahead(q.a, q.sa) }, st)
     }
     if ctx.len() > 0 { flush(mut v, name, sheet, size, ctx) }
 }
@@ -270,6 +274,36 @@ fn Canvas.stroke_moving(c: Canvas, mut ctx: ui.canvas.Ctx, q: bf.Ends, kind: u32
             from = to
         }
         left -= len - done
+    }
+}
+
+/// A point straight out from a port.
+fn ahead(p: bf.Pt, side: bf.Side) -> bf.Pt {
+    match side {
+        .Left => bf.Pt { x: p.x - 1.0, y: p.y }
+        .Right => bf.Pt { x: p.x + 1.0, y: p.y }
+        .Top => bf.Pt { x: p.x, y: p.y - 1.0 }
+        .Bottom => bf.Pt { x: p.x, y: p.y + 1.0 }
+    }
+}
+
+/// Strokes an arrowhead with its tip at `tip`, coming from `from`.
+fn Canvas.stroke_arrow(c: Canvas, mut ctx: ui.canvas.Ctx, kind: Arrow, tip: bf.Pt, from: bf.Pt, st: ui.canvas.StrokeStyle) {
+    let far: f64 = length(tip, from)
+    if kind == Arrow.None || far == 0.0 { return }
+    let v: bf.View = c.flow.view
+    let long: f64 = 4.0 + st.width.to_f64() / v.zoom
+    let ux: f64 = (from.x - tip.x) / far * long
+    let uy: f64 = (from.y - tip.y) / far * long
+    let a: bf.Pt = bf.Pt { x: tip.x + ux - uy * 0.8, y: tip.y + uy + ux * 0.8 }
+    let b: bf.Pt = bf.Pt { x: tip.x + ux + uy * 0.8, y: tip.y + uy - ux * 0.8 }
+    ctx.line(pt(screen(v, a)), pt(screen(v, tip)), st)
+    ctx.line(pt(screen(v, b)), pt(screen(v, tip)), st)
+    if kind == Arrow.Closed {
+        ctx.line(pt(screen(v, a)), pt(screen(v, b)), st)
+        // Strokes are all there is, so a thick one fills the inside. Halfway to the tip the head is this wide.
+        let fill: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle { width: (long * 0.8 * v.zoom).to_f32(), ..st }
+        ctx.line(pt(screen(v, bf.Pt { x: tip.x + ux, y: tip.y + uy })), pt(screen(v, bf.Pt { x: tip.x + ux * 0.5, y: tip.y + uy * 0.5 })), fill)
     }
 }
 

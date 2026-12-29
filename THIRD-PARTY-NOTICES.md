@@ -1,6 +1,6 @@
 # Third-party notices
 
-core/geometry.blood is ported from @xyflow/system 1.0.2.
+core/geometry.blood and core/resize.blood are ported from @xyflow/system 1.0.2. packages/core/src/graph.ts and the styles in packages/core/style.css and theme.css follow that package and @xyflow/react 13.1.0, whose button icons packages/core/src/extras.ts uses.
 
 MIT License
 
