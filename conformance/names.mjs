@@ -7,7 +7,7 @@ const ts = createRequire(import.meta.url)('typescript');
 // The props of components that React Flow itself doesn't export.
 const INTERNAL = ['NodeWrapperProps', 'EdgeWrapperProps', 'FitViewParams'];
 const bench = fileURLToPath(new URL('../bench/src/', import.meta.url));
-const texts = { [`${bench}names-rf.ts`]: "export * from '@xyflow/react';", [`${bench}names-bf.ts`]: "export * from '@blood-flow/react';" };
+const texts = { [`${bench}names-rf.ts`]: "export * from '@xyflow/react';", [`${bench}names-bf.ts`]: "export * from '@grunewaldlabs/blood-flow';" };
 const options = { module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, jsx: ts.JsxEmit.ReactJSX, skipLibCheck: true, strict: true, noEmit: true, lib: ['lib.esnext.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'] };
 const host = ts.createCompilerHost(options);
 const { fileExists, readFile, getSourceFile } = host;

@@ -1,5 +1,5 @@
 /** An org chart. Nobody set a position: `autoLayout` did. */
-import { BloodFlow, Handle, useNodesState } from '@blood-flow/react';
+import { BloodFlow, Handle, useNodesState } from '@grunewaldlabs/blood-flow';
 
 const staff: [id: string, face: string, title: string, hue: string, boss?: string, note?: string][] = [
   ['Zeus', '⚡', 'Chief executive', '#e0a100'],

@@ -1,5 +1,5 @@
-import { layout } from '@blood-flow/core';
-import { BloodFlow } from '@blood-flow/react';
+import { layout } from '@grunewaldlabs/blood-flow-core';
+import { BloodFlow } from '@grunewaldlabs/blood-flow';
 import { renderToString } from 'react-dom/server';
 import { Page, ready } from './server';
 export { layout };

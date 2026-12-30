@@ -10,7 +10,7 @@ export const MESSAGES = {
   '009': (type: string) => `Marker type "${type}" doesn't exist.`,
   '010': () => 'Handle: No node id found. Make sure to only use a Handle inside a custom Node.',
   '011': (type: string) => `Edge type "${type}" not found. Using fallback type "default".`,
-  '013': () => "It seems that you haven't loaded the styles. Please import '@blood-flow/core/style.css' to make sure everything is working properly.",
+  '013': () => "It seems that you haven't loaded the styles. Please import '@grunewaldlabs/blood-flow/style.css' to make sure everything is working properly.",
 };
 export type ErrorId = keyof typeof MESSAGES;
 export type OnError = (id: string, message: string) => void;

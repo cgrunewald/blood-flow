@@ -1,5 +1,5 @@
 /** What goes beyond nodes and edges, in either library: your own edges, resizing, reconnecting, the extras and the hooks. */
-import * as bf from '@blood-flow/react';
+import * as bf from '@grunewaldlabs/blood-flow';
 import * as rf from '@xyflow/react';
 import { useMemo } from 'react';
 
@@ -10,7 +10,7 @@ const lib: any = blood ? bf : rf;
 const { Handle: H, NodeResizer, NodeResizeControl, NodeToolbar, BaseEdge, EdgeLabelRenderer, EdgeToolbar, Background, MiniMap, Controls, ControlButton, Panel, ReactFlowProvider, getBezierPath, reconnectEdge } = lib;
 const Root: any = blood ? bf.BloodFlow : rf.ReactFlow;
 if (unstyled) { /* To see what is said about that. */ }
-else if (blood) await import('@blood-flow/core/style.css');
+else if (blood) await import('@grunewaldlabs/blood-flow-core/style.css');
 else await import('@xyflow/react/dist/base.css');
 
 const log: any[] = [];

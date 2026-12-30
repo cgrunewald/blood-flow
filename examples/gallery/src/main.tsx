@@ -1,5 +1,5 @@
 /** The README's demos: `?demo=body`. With `&bare` there is no menu, which is how `shoot.mjs` records them. */
-import '@blood-flow/core/style.css';
+import '@grunewaldlabs/blood-flow-core/style.css';
 import './gallery.css';
 import { createRoot } from 'react-dom/client';
 

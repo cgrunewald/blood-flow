@@ -431,6 +431,7 @@ node conformance/server.mjs             # rendering on a server, and taking over
 sh scripts/build-native.sh && node conformance/native.mjs   # the all-Blood app
 
 sh scripts/build-site.sh                # the website, to site/dist; --publish puts it online
+scripts/publish-npm.sh 0.1.0             # the npm packages, to dist/npm, tried in a new app; --publish puts them on npm
 node bench/run.mjs --diagrams nested,orgchart --sizes 1000 --zooms 1   # opens a Chromium window
 node conformance/layout.mjs             # layout against dagre and ELK
 node bench/auto.mjs                     # layout in a page

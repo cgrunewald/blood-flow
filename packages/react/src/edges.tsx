@@ -1,4 +1,4 @@
-import { anchorAt, type ConnectionState, type DrawnEdge, edgeClass, edgeLabel, type Flow, type FlowEdge, getBezierPath, getRoutedPath, getSimpleBezierPath, getSmoothStepPath, getStraightPath, type HandleRef, type InternalNode, type PathResult, type Route, type Side, type XY } from '@blood-flow/core';
+import { anchorAt, type ConnectionState, type DrawnEdge, edgeClass, edgeLabel, type Flow, type FlowEdge, getBezierPath, getRoutedPath, getSimpleBezierPath, getSmoothStepPath, getStraightPath, type HandleRef, type InternalNode, type PathResult, type Route, type Side, type XY } from '@grunewaldlabs/blood-flow-core';
 import { type ComponentType, type CSSProperties, memo, type ReactNode, type SVGAttributes, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { isStill, useFlow } from './context';

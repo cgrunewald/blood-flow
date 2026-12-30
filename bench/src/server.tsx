@@ -1,5 +1,5 @@
 /** The page of `conformance/server.mjs`: made on a server by `render`, then taken over in a browser by `hydrate`. */
-import { BaseEdge, BloodFlow, Controls, EdgeLabelRenderer, getBezierPath, getRoutedPath, useInternalNode, useNodes, Handle, MiniMap, ready, useNodesState, useNodesStore, useOptionsStore, useReactFlow } from '@blood-flow/react';
+import { BaseEdge, BloodFlow, Controls, EdgeLabelRenderer, getBezierPath, getRoutedPath, useInternalNode, useNodes, Handle, MiniMap, ready, useNodesState, useNodesStore, useOptionsStore, useReactFlow } from '@grunewaldlabs/blood-flow';
 import { useState } from 'react';
 
 const starts: string[] = [];

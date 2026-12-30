@@ -4,8 +4,8 @@
  */
 import type {
   ConnectionState, EdgeChange, Extent, Flow, FlowEdge, FlowNode, FlowOptions, HandleType, Interaction, InternalNode, Labels, NodeChange, NodeConnection, OnError, Selection, Viewport, ChangeMiddleware, Deferred, Motion as Move,
-} from '@blood-flow/core';
-import { LABELS, warn } from '@blood-flow/core';
+} from '@grunewaldlabs/blood-flow-core';
+import { LABELS, warn } from '@grunewaldlabs/blood-flow-core';
 import type { Holder } from './context';
 import type { NoConnection } from './hooks';
 import { PubSub } from './pub-sub';

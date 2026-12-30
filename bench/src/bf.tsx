@@ -1,5 +1,5 @@
-import { BloodFlow, Handle, type NodeProps, useEdgesState, useNodesState } from '@blood-flow/react';
-import '@blood-flow/core/style.css';
+import { BloodFlow, Handle, type NodeProps, useEdgesState, useNodesState } from '@grunewaldlabs/blood-flow';
+import '@grunewaldlabs/blood-flow-core/style.css';
 import { memo, useMemo } from 'react';
 import { makeGraph } from './graph';
 

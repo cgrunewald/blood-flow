@@ -1,4 +1,4 @@
-import '@blood-flow/core/style.css';
+import '@grunewaldlabs/blood-flow-core/style.css';
 import { hydrateRoot } from 'react-dom/client';
 import { Page, starts } from './server';
 const problems: string[] = [];

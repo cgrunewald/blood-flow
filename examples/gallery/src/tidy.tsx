@@ -1,5 +1,5 @@
 /** A mess, and one call to `layout()`. */
-import { Background, BloodFlow, Handle, Panel, ReactFlowProvider, useNodesState, useReactFlow } from '@blood-flow/react';
+import { Background, BloodFlow, Handle, Panel, ReactFlowProvider, useNodesState, useReactFlow } from '@grunewaldlabs/blood-flow';
 
 const groups: Record<string, [string, string]> = { shop: ['Shop', '#38bdf8'], orders: ['Orders', '#fb7185'], stock: ['Stock', '#a3e635'] };
 const steps: [id: string, face: string, label: string, group: string, x: number, y: number][] = [

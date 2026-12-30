@@ -1,5 +1,5 @@
 /** A record shop's database. Point at a table to see only what it is joined to. */
-import { Background, BloodFlow, Handle, useNodesState } from '@blood-flow/react';
+import { Background, BloodFlow, Handle, useNodesState } from '@grunewaldlabs/blood-flow';
 import { useState } from 'react';
 
 type Column = [name: string, type: string, key?: 'pk' | 'fk'];

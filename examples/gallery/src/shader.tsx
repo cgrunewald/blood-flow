@@ -1,5 +1,5 @@
 /** A working shader editor. The graph becomes a GLSL shader, and every node shows it up to that point. */
-import { addEdge, Background, BloodFlow, Handle, useEdgesState, useNodesState, useReactFlow } from '@blood-flow/react';
+import { addEdge, Background, BloodFlow, Handle, useEdgesState, useNodesState, useReactFlow } from '@grunewaldlabs/blood-flow';
 import { type ReactNode, useEffect, useRef } from 'react';
 import { program } from './gl';
 

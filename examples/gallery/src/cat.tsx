@@ -1,5 +1,5 @@
 /** A state machine with labels and loops: a cat. Click a state to put the cat in it. */
-import { BaseEdge, BloodFlow, EdgeLabelRenderer, getBezierPath, Handle, useNodesState } from '@blood-flow/react';
+import { BaseEdge, BloodFlow, EdgeLabelRenderer, getBezierPath, Handle, useNodesState } from '@grunewaldlabs/blood-flow';
 import { useState } from 'react';
 
 const states: [id: string, face: string, x: number, y: number, hue: string][] = [

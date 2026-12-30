@@ -1,5 +1,5 @@
-import '@blood-flow/core/style.css';
-import { BloodFlow, Handle as BfHandle } from '@blood-flow/react';
+import '@grunewaldlabs/blood-flow-core/style.css';
+import { BloodFlow, Handle as BfHandle } from '@grunewaldlabs/blood-flow';
 import { Handle, Position, ReactFlow } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
 const at = (id: string, y: number) => ({ id, type: 'box', width: 40, height: 40, position: { x: 600, y }, data: {} });

@@ -1,6 +1,6 @@
 /** Automatic layout in a real page. The diagram is in the address, after the `#`. */
-import { addEdge, BloodFlow, Handle, ReactFlowProvider, useEdgesState, useNodesState, useReactFlow } from '@blood-flow/react';
-import '@blood-flow/core/style.css';
+import { addEdge, BloodFlow, Handle, ReactFlowProvider, useEdgesState, useNodesState, useReactFlow } from '@grunewaldlabs/blood-flow';
+import '@grunewaldlabs/blood-flow-core/style.css';
 
 const q = new URLSearchParams(location.search);
 const given: any = JSON.parse(decodeURIComponent(location.hash.slice(1)));

@@ -1,5 +1,5 @@
 /** Gives handlers React's events, although the flow listens for the browser's own. */
-import type { Flow, FlowEdge, FlowNode, FlowOptions, HandleType } from '@blood-flow/core';
+import type { Flow, FlowEdge, FlowNode, FlowOptions, HandleType } from '@grunewaldlabs/blood-flow-core';
 import type { MouseEvent, PointerEvent, SyntheticEvent, WheelEvent } from 'react';
 
 type OnNode = (event: MouseEvent, node: FlowNode) => void;

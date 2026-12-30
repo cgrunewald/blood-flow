@@ -58,7 +58,7 @@ const wasmUrl = new URL('../core.wasm', import.meta.url);
 export const preload = () => void loadCore(wasmUrl);
 /**
  * Resolves when the core has loaded and functions such as `getBezierPath` can be called. On a server, wait for it before
- * rendering. Name the file if a bundler has moved this code away from it: `import.meta.resolve('@blood-flow/core/core.wasm')`.
+ * rendering. Name the file if a bundler has moved this code away from it: `import.meta.resolve('@grunewaldlabs/blood-flow-core/core.wasm')`.
  */
 export const ready = async (file: string | URL = wasmUrl) => void (await loadCore(file));
 

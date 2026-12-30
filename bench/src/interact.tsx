@@ -1,5 +1,5 @@
 /** The same small flow in either library, with everything it reports kept in `window.log`. */
-import * as bf from '@blood-flow/react';
+import * as bf from '@grunewaldlabs/blood-flow';
 import * as rf from '@xyflow/react';
 import { useMemo } from 'react';
 
@@ -9,7 +9,7 @@ const options = JSON.parse(q.get('options') ?? '{}');
 const patch: Record<string, any> = JSON.parse(q.get('nodes') ?? '{}');
 const H: any = isBlood ? bf.Handle : rf.Handle;
 const Root: any = isBlood ? bf.BloodFlow : rf.ReactFlow;
-if (isBlood) await import('@blood-flow/core/style.css');
+if (isBlood) await import('@grunewaldlabs/blood-flow-core/style.css');
 else await import('@xyflow/react/dist/base.css');
 
 const Box = ({ data, id }: any) => (

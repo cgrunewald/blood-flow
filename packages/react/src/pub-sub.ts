@@ -1,5 +1,5 @@
 /** Tells listeners about single nodes, edges and handles. Under React Flow's names; the hooks here don't need it. */
-import type { ConnectionState, Flow, HandleType } from '@blood-flow/core';
+import type { ConnectionState, Flow, HandleType } from '@grunewaldlabs/blood-flow-core';
 import type { Holder } from './context';
 import type { NoConnection } from './hooks';
 

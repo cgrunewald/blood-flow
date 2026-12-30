@@ -1,5 +1,5 @@
-import { Flow, type FlowInstance, type InternalNode, type Viewport } from '@blood-flow/core';
-import type { FlowEdge, FlowNode, FlowOptions } from '@blood-flow/core';
+import { Flow, type FlowInstance, type InternalNode, type Viewport } from '@grunewaldlabs/blood-flow-core';
+import type { FlowEdge, FlowNode, FlowOptions } from '@grunewaldlabs/blood-flow-core';
 import type { ReactFlowProviderProps } from './index';
 import { createStores, type ReactFlowStoreApi } from './stores';
 import { createContext, useContext, useSyncExternalStore } from 'react';

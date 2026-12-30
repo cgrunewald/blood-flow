@@ -1,5 +1,5 @@
 /** The diagram as a server draws it. It stays on screen until the flow in the browser has drawn it again. */
-import { knownType, type FlowEdge, type FlowNode, type FlowOptions, type Flow, type InternalNode, LABELS, type NodeConnection, type StillPicture, stillPicture } from '@blood-flow/core';
+import { knownType, type FlowEdge, type FlowNode, type FlowOptions, type Flow, type InternalNode, LABELS, type NodeConnection, type StillPicture, stillPicture } from '@grunewaldlabs/blood-flow-core';
 import { type ComponentType, type ReactNode, useId } from 'react';
 import { Holder, HolderContext, none } from './context';
 import { EdgeView, type EdgeTypes } from './edges';

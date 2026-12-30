@@ -1,5 +1,5 @@
 /** Groups inside groups, with moving charts in the nodes (the numbers are made up) and traffic on the edges. */
-import { Background, BloodFlow, Handle, useNodesState } from '@blood-flow/react';
+import { Background, BloodFlow, Handle, useNodesState } from '@grunewaldlabs/blood-flow';
 import { useEffect, useState } from 'react';
 
 const icons: Record<string, string> = {

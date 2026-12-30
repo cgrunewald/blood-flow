@@ -190,12 +190,12 @@ importers:
 
   bench:
     dependencies:
-      '@blood-flow/core':
-        specifier: workspace:*
-        version: link:../packages/core
-      '@blood-flow/react':
+      '@grunewaldlabs/blood-flow':
         specifier: workspace:*
         version: link:../packages/react
+      '@grunewaldlabs/blood-flow-core':
+        specifier: workspace:*
+        version: link:../packages/core
       '@xyflow/react':
         specifier: 13.1.0
         version: 13.1.0(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -231,12 +231,12 @@ importers:
 
   examples/gallery:
     dependencies:
-      '@blood-flow/core':
-        specifier: workspace:*
-        version: link:../../packages/core
-      '@blood-flow/react':
+      '@grunewaldlabs/blood-flow':
         specifier: workspace:*
         version: link:../../packages/react
+      '@grunewaldlabs/blood-flow-core':
+        specifier: workspace:*
+        version: link:../../packages/core
       react:
         specifier: ^19.0.0
         version: 19.3.1
@@ -255,7 +255,7 @@ importers:
 
   packages/react:
     dependencies:
-      '@blood-flow/core':
+      '@grunewaldlabs/blood-flow-core':
         specifier: workspace:*
         version: link:../core
       react:

@@ -1,7 +1,7 @@
 import {
   addEdge, applyEdgeChanges, applyNodeChanges, type Connection, Flow, type FlowEdge, type FlowInstance, type FlowNode, type FlowOptions, type HandleType,
   DEVELOPMENT, LABELS, type Mounted, nodeClass, preload, type Side,
-} from '@blood-flow/core';
+} from '@grunewaldlabs/blood-flow-core';
 import {
   type ComponentType, type CSSProperties, type HTMLAttributes, memo, type ReactNode, type Ref, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo,
   useRef, useState, useSyncExternalStore,
@@ -12,7 +12,7 @@ import { createHandlers, type ReactHandlers, remember } from './events';
 import { Still } from './still';
 import { type ConnectionLineComponent, Edges, type EdgeTypes, OwnConnectionLine } from './edges';
 
-export * from '@blood-flow/core';
+export * from '@grunewaldlabs/blood-flow-core';
 export { useFlow, useNodeId } from './context';
 export { BaseEdge, type BaseEdgeProps, BezierEdge, type ConnectionLineComponent, type ConnectionLineProps, EdgeLabelRenderer, type EdgeProps, EdgeText, type EdgeTextProps, type EdgeTypes, SimpleBezierEdge, SmoothStepEdge, StepEdge, StraightEdge } from './edges';
 export * from './extras';

@@ -1,5 +1,5 @@
 /** Hooks that read the stores. `useViewport`, `useNodes` and the like are easier to use and cover most needs. */
-import type { ChangeMiddleware, EdgeChange, FlowEdge, FlowNode, NodeChange } from '@blood-flow/core';
+import type { ChangeMiddleware, EdgeChange, FlowEdge, FlowNode, NodeChange } from '@grunewaldlabs/blood-flow-core';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useFlow, useHolder } from './context';
 import { same } from './hooks';

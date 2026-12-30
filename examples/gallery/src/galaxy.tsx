@@ -2,7 +2,7 @@
  * 10,000 nodes and as many edges. Close up, the nodes are React components. From far away, where a label would be a pixel
  * high, `farView` has blood-flow draw all of them as boxes: a browser can't move 10,000 elements at once without dropping frames.
  */
-import { BloodFlow, Handle, useNodesState } from '@blood-flow/react';
+import { BloodFlow, Handle, useNodesState } from '@grunewaldlabs/blood-flow';
 import { memo } from 'react';
 
 const COUNT = 10_000, ARMS = 4;

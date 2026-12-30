@@ -1,5 +1,5 @@
 /** One diagram in either library: `?diagram=nested&lib=bf`. Add `size=5000` to repeat it, `zoom=1` to skip fitting. */
-import * as bf from '@blood-flow/react';
+import * as bf from '@grunewaldlabs/blood-flow';
 import * as rf from '@xyflow/react';
 import { memo, useState } from 'react';
 import { diagram } from './diagrams';
@@ -9,7 +9,7 @@ const blood = q.get('lib') !== 'rf';
 const lib: any = blood ? bf : rf;
 const { Handle } = lib;
 const Root = blood ? bf.BloodFlow : (rf.ReactFlow as any);
-if (blood) await import('@blood-flow/core/style.css');
+if (blood) await import('@grunewaldlabs/blood-flow-core/style.css');
 else await import('@xyflow/react/dist/style.css');
 
 const Ports = ({ ports }: any) => ports.map((p: any) => (

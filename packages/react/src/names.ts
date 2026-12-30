@@ -2,7 +2,7 @@
 import type {
   Connection, ConnectionState, EdgeChange, EdgeMarker, Extent, FitViewOptions, Flow, FlowEdge, FlowInstance, FlowNode, FlowOptions, HandleType, InternalNode, Labels, Motion, NodeChange, NodeHandle,
   ResizeOptions, ResizeParams, Selection, Side, SmoothStepParams, Viewport, XY,
-} from '@blood-flow/core';
+} from '@grunewaldlabs/blood-flow-core';
 import type { ComponentProps, ComponentType, HTMLAttributes, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import type { ConnectionLineProps, EdgeProps } from './edges';
 import type { ControlsProps, NodeResizeControlProps, ResizeHandlers } from './extras';

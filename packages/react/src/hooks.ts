@@ -1,4 +1,4 @@
-import { type ConnectionState, type FlowEdge, type FlowInstance, type FlowNode, isTyping, type InternalNode, type KeyCode, Keys, type NodeConnection, type NodeChangeset, type EdgeChangeset, type Selection, type Viewport } from '@blood-flow/core';
+import { type ConnectionState, type FlowEdge, type FlowInstance, type FlowNode, isTyping, type InternalNode, type KeyCode, Keys, type NodeConnection, type NodeChangeset, type EdgeChangeset, type Selection, type Viewport } from '@grunewaldlabs/blood-flow-core';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { IDLE } from './stores';
 import { none, NOTHING, ORIGIN, useBefore, useFlow, useHolder, useNodeId } from './context';

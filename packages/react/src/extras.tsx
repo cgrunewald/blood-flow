@@ -1,7 +1,7 @@
 import {
   type Align, type BackgroundOptions, boundsOf, controlLabel, createBackground, createMiniMap, type Flow, type FlowNode, getEdgeToolbarTransform, getNodeToolbarTransform, ICONS, isInteractive,
   type ControlsOptions, type MiniMapOptions, panelClass, type PanelPosition, RESIZE_CORNERS, RESIZE_LINES, type ResizeControlVariant, type ResizeOptions, setInteractive, type Side, type XY,
-} from '@blood-flow/core';
+} from '@grunewaldlabs/blood-flow-core';
 import { type ButtonHTMLAttributes, type ComponentType, type CSSProperties, type HTMLAttributes, memo, type MouseEvent, type ReactNode, type Ref, type RefObject, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { asReact, createDragEvents, type ResizeDragEvent } from './events';

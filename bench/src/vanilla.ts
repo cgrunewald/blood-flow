@@ -1,6 +1,6 @@
 /** A flow without React: the app keeps the lists and applies the changes itself. */
-import { createHandle, Flow, type FlowEdge, type FlowNode, renderNodes } from '@blood-flow/core';
-import '@blood-flow/core/style.css';
+import { createHandle, Flow, type FlowEdge, type FlowNode, renderNodes } from '@grunewaldlabs/blood-flow-core';
+import '@grunewaldlabs/blood-flow-core/style.css';
 
 let nodes: FlowNode[] = ['a', 'b', 'c'].map((id, i) => ({ id, position: { x: 100 + i * 200, y: 100 + i * 60 }, data: { label: id } }));
 let edges: FlowEdge[] = [{ id: 'ab', source: 'a', target: 'b' }];

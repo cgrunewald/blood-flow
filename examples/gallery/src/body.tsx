@@ -1,5 +1,5 @@
 /** Blood flow, literally: where the heart's five litres a minute go when you sit still. */
-import { BaseEdge, BloodFlow, Handle, type NodeProps, useNodesState } from '@blood-flow/react';
+import { BaseEdge, BloodFlow, Handle, type NodeProps, useNodesState } from '@grunewaldlabs/blood-flow';
 import type { CSSProperties } from 'react';
 
 const LITRES = 5;
