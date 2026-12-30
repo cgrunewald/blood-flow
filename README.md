@@ -6,9 +6,9 @@
 
 [**Try it**](https://cgrunewald.github.io/blood-flow/) · [Benchmarks](#benchmarks) · [Get started](#get-started) · [Examples](#examples) · [What works](#what-works) · [How it is tested](#how-it-is-tested)
 
-[![Watch the film: 49 seconds, with sound](docs/film.png)](https://cgrunewald.github.io/blood-flow/)
+[![Watch the film: 53 seconds, with sound](docs/film.png)](https://cgrunewald.github.io/blood-flow/)
 
-<sub>The film is an animation. For blood-flow itself, [play with the demos](https://cgrunewald.github.io/blood-flow/demos/).</sub>
+<sub>The diagrams in the film are blood-flow itself, recorded. You can also [play with the demos](https://cgrunewald.github.io/blood-flow/demos/).</sub>
 
 </div>
 
@@ -407,7 +407,11 @@ Production builds in Chromium with hardware WebGPU, a 1280×800 window on a 60 H
 
 ## The film
 
-[film/blood-flow.mp4](film/blood-flow.mp4) is written in Blood too, with [Bloodshot](https://github.com/anomalyco/bloodshot): picture, music and all. It is an animation, not a recording: Bloodshot draws everything in it, and nothing on screen is blood-flow running. The beating heart is redrawn after the demo at the top of this page, the 17 small diagrams have the positions of the ones that the tests compare, and the figures are the ones in the tables above. `film/make.sh <bloodshot checkout>` renders it again. The headline typeface is Noto Serif Display (SIL Open Font License).
+[film/blood-flow.mp4](film/blood-flow.mp4) is written in Blood too, with [Bloodshot](https://github.com/anomalyco/bloodshot): the words, bars, light and music. **The diagrams are blood-flow itself, recorded in a browser.** The heart and the 10,000 nodes are the demos from this page, the 17 small diagrams are the ones that the tests compare, in one colour, and the node that gets grabbed is dragged by a real mouse. The right-hand window of the race is React Flow.
+
+The recording is taken one picture at a time, so it shows what is drawn and not how fast. Speed is in the figures, which are the ones in the tables above. In the race the two windows are pictures of what each library has drawn, shown when its measured time is up, and both clocks run 2.1 times slower than life.
+
+[film/shots](film/shots) has the pages that are recorded, and `film/make.sh <bloodshot checkout>` makes the film again. The headline typeface is Noto Serif Display (SIL Open Font License).
 
 ## Commands
 

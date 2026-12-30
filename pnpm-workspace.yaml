@@ -3,3 +3,4 @@ packages:
   - bench
   - conformance
   - examples/gallery
+  - film/shots

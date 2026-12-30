@@ -1,0 +1,3 @@
+{ "name": "film-shots", "private": true, "type": "module",
+  "dependencies": { "@grunewaldlabs/blood-flow": "workspace:*", "@grunewaldlabs/blood-flow-core": "workspace:*", "@xyflow/react": "13.1.0", "react": "^19.0.0", "react-dom": "^19.0.0" },
+  "devDependencies": { "playwright-core": "^1.65.1", "vite": "^8.0.0" } }

@@ -1,0 +1,31 @@
+@font-face { font-family: 'Film Mono'; src: url('/mono.ttf') }
+:root { --hot: #ff3a2a; --pale: #ff9678; --mid: #be261f; --dim: #5c0e0d; --night: #050102 }
+html, body, #root { margin: 0; width: 960px; height: 540px; overflow: hidden; background: var(--night) }
+.shot { position: absolute; inset: 0; overflow: hidden; background: var(--night); color: var(--pale) }
+.shot .react-flow { background: none }
+.shot .react-flow__handle { opacity: 0 }
+:is(.block, .kind, .plain, .nest) .react-flow__handle { width: 1px; height: 1px; min-width: 0; min-height: 0; border: 0 }
+.place { position: absolute; overflow: hidden }
+
+.block { box-sizing: border-box; width: 100%; height: 100%; background: var(--hot) }
+.block.named { display: grid; place-items: center start; padding-left: 11px; border: 1.2px solid var(--hot); border-radius: 5px; background: #45100ebf; font: 12.5px 'Film Mono', monospace }
+.block.end { border: 1.2px solid var(--mid); border-radius: 5px; background: var(--dim) }
+.block.hub { display: grid; place-items: center; border: 1.2px solid var(--pale); border-radius: 5px; background: var(--dim); font: 16px 'Film Mono', monospace }
+.react-flow__node.dragging .hub { background: var(--pale); color: var(--dim) }
+.light { fill: none; stroke: var(--pale); stroke-linecap: round }
+#pointer { position: absolute; left: -2px; top: -1px; z-index: 99; pointer-events: none }
+
+/* The demos keep their looks, on the film's own black. */
+.shot .demo { position: absolute; background: none }
+.demo.body { left: 165px; top: 8px; width: 960px; height: 524px }
+.demo.galaxy { inset: 0 }
+
+/* The tested diagrams, in one colour. */
+.kind { box-sizing: border-box; width: 100%; height: 100%; display: grid; place-items: center; background: var(--mid); color: #2a0303; font: 600 13px sans-serif }
+.kind.pill, .kind.circle { border-radius: 99px } .kind.diamond { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%) }
+.kind.group { border: 5px solid var(--mid); border-radius: 8px; background: #be261f1c }
+.kind.rows { display: block; min-width: 150px; border-radius: 6px } .kind.rows div { position: relative; height: 24px; border-top: 2px solid var(--night) } .kind.rows b { display: block; height: 28px; background: var(--hot) }
+
+.plain { box-sizing: border-box; width: 100px; height: 40px; display: grid; place-items: center; border-radius: 6px; border: 1px solid var(--hot); background: var(--dim); color: var(--pale); font: 13px 'Film Mono', monospace }
+.theirs .plain { border-color: var(--mid); color: var(--mid) }
+.nest { box-sizing: border-box; width: 100%; height: 100% }

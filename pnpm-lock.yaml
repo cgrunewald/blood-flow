@@ -251,6 +251,31 @@ importers:
         specifier: ^8.0.0
         version: 8.4.6
 
+  film/shots:
+    dependencies:
+      '@grunewaldlabs/blood-flow':
+        specifier: workspace:*
+        version: link:../../packages/react
+      '@grunewaldlabs/blood-flow-core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@xyflow/react':
+        specifier: 13.1.0
+        version: 13.1.0(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      playwright-core:
+        specifier: ^1.65.1
+        version: 1.66.1
+      vite:
+        specifier: ^8.0.0
+        version: 8.4.6
+
   packages/core: {}
 
   packages/react:
