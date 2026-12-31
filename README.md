@@ -24,9 +24,9 @@ blood-flow draws diagrams of nodes and edges. The core is written in [Blood](htt
 - **React is optional.** The same core runs in plain JavaScript and in `ui`, Blood's own UI framework.
 - **Checked against the original.** 17 kinds of diagram and 210 interaction sequences run in both libraries with the same input, and the results are equal.
 
-![Blood flowing from a beating heart through seven organs and back, and through the lungs](docs/body.webp)
+[![Blood flowing from a beating heart through seven organs and back, and through the lungs](docs/body.webp)](https://cgrunewald.github.io/blood-flow/demos/?demo=body)
 
-Where your heart sends its five litres a minute. The organs are React components and the vessels are [edges of our own](#your-own-edges-and-resizing), as wide as what flows through them. This and the other demos are in [examples/gallery](examples/gallery): [play with them in your browser](https://cgrunewald.github.io/blood-flow/demos/), or run `pnpm --filter gallery dev`.
+Where your heart sends its five litres a minute. The organs are React components and the vessels are [edges of our own](#your-own-edges-and-resizing), as wide as what flows through them. This and the other demos are in [examples/gallery](examples/gallery): click a picture to play with it in your browser, or run `pnpm --filter gallery dev`.
 
 ## Get started
 
@@ -112,11 +112,11 @@ const nodeTypes = { table: Table };   // outside the component, so that it stays
 ]} />
 ```
 
-![The database of a record shop, with a handle on every key](docs/schema.png)
+[![The database of a record shop, with a handle on every key](docs/schema.png)](https://cgrunewald.github.io/blood-flow/demos/?demo=schema)
 
 ### Very detailed nodes
 
-![A shader editor: sliders in the nodes change the picture that the graph computes](docs/shader.webp)
+[![A shader editor: sliders in the nodes change the picture that the graph computes](docs/shader.webp)](https://cgrunewald.github.io/blood-flow/demos/?demo=shader)
 
 A working shader editor. The graph is compiled to a shader, and every node shows it up to that point, while you drag its sliders.
 
@@ -137,7 +137,7 @@ const nodes = [
 ];
 ```
 
-![A cloud region with networks and a cluster inside it, moving charts in the nodes, and one service in trouble](docs/cloud.png)
+[![A cloud region with networks and a cluster inside it, moving charts in the nodes, and one service in trouble](docs/cloud.png)](https://cgrunewald.github.io/blood-flow/demos/?demo=cloud)
 
 The numbers and charts in this demo are made up.
 
@@ -152,13 +152,13 @@ const edges = people.filter((p) => p.boss).map((p) => ({ id: p.id, source: p.bos
 <BloodFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} autoLayout fitView />
 ```
 
-![The org chart of Olympus: Zeus, four departments and their staff](docs/olympus.png)
+[![The org chart of Olympus: Zeus, four departments and their staff](docs/olympus.png)](https://cgrunewald.github.io/blood-flow/demos/?demo=olympus)
 
 `autoLayout` finds the positions. Nobody set any in the picture.
 
 ### Automatic layout
 
-![A tangle of nodes and groups glides into order, from left to right](docs/tidy.webp)
+[![A tangle of nodes and groups glides into order, from left to right](docs/tidy.webp)](https://cgrunewald.github.io/blood-flow/demos/?demo=tidy)
 
 ```tsx
 <BloodFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} autoLayout={{ direction: 'right', gap: 30 }} fitView />
@@ -206,7 +206,7 @@ A browser can't move thousands of elements at once without dropping frames, and 
 
 Above that zoom the nodes are your components again. It is off unless you ask for it: while nodes are boxes they can't be clicked, dragged or focused, and what their components keep in state is forgotten. It has no effect where edges are SVG.
 
-![The states of a cat, with labels and loops](docs/cat.png)
+[![The states of a cat, with labels and loops](docs/cat.png)](https://cgrunewald.github.io/blood-flow/demos/?demo=cat)
 
 ### Your own edges, and resizing
 
@@ -368,7 +368,7 @@ In a few places React Flow's own behaviour looks like a mistake, and blood-flow 
 
 ## Benchmarks
 
-![From one node out to a galaxy of 10,000, and back](docs/galaxy.webp)
+[![From one node out to a galaxy of 10,000, and back](docs/galaxy.webp)](https://cgrunewald.github.io/blood-flow/demos/?demo=galaxy)
 
 10,000 nodes and as many edges, all in one `<BloodFlow>`. Close up the nodes are React components. From far away, [`farView`](#very-large-diagrams) has blood-flow draw them as boxes. The animation was recorded frame by frame, so it shows the diagram and not the speed. The speed is in the tables.
 
@@ -438,7 +438,7 @@ Production builds in Chromium with hardware WebGPU, a 1280×800 window on a 60 H
 
 ## The film
 
-[film/blood-flow.mp4](film/blood-flow.mp4) is written in Blood too, with [Bloodshot](https://github.com/anomalyco/bloodshot): the words, bars, light and music. **The diagrams are blood-flow itself, recorded in a browser.** The heart and the 10,000 nodes are the demos from this page, the 17 small diagrams are the ones that the tests compare, in one colour, and the node that gets grabbed is dragged by a real mouse. The right-hand window of the race is React Flow.
+[The film](https://cgrunewald.github.io/blood-flow/blood-flow.mp4) is written in Blood too, with [Bloodshot](https://github.com/anomalyco/bloodshot): the words, bars, light and music. **The diagrams are blood-flow itself, recorded in a browser.** The heart and the 10,000 nodes are the demos from this page, the 17 small diagrams are the ones that the tests compare, in one colour, and the node that gets grabbed is dragged by a real mouse. The right-hand window of the race is React Flow.
 
 The recording is taken one picture at a time, so it shows what is drawn and not how fast. Speed is in the figures, which are the ones in the tables above. In the race the two windows are pictures of what each library has drawn, shown when its measured time is up, and both clocks run 2.1 times slower than life.
 
