@@ -13,7 +13,7 @@
 </div>
 
 > [!WARNING]
-> **blood-flow is early work and will change.** The packages aren't published, so use them from this repository. What behaves like React Flow is listed under [What works](#what-works), and so are [the differences](#compared-with-react-flow).
+> **blood-flow is early work and will change.** What behaves like React Flow is listed under [What works](#what-works), and so are [the differences](#compared-with-react-flow).
 
 blood-flow draws diagrams of nodes and edges. The core is written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly, and the graphics card draws the edges, through WebGPU or, where a browser lacks it, WebGL.
 
@@ -30,6 +30,19 @@ Where your heart sends its five litres a minute. The organs are React components
 
 ## Get started
 
+```sh
+npm install @grunewaldlabs/blood-flow
+```
+
+```tsx
+import { BloodFlow } from '@grunewaldlabs/blood-flow';
+import '@grunewaldlabs/blood-flow/style.css';
+```
+
+That is the package for React. For plain JavaScript or another framework, install `@grunewaldlabs/blood-flow-core`. Every diagram needs `style.css`, which both packages have. The [examples](#examples) start from here.
+
+### From this repository
+
 You need Node, pnpm and [Blood 0.0.25](https://github.com/anomalyco/blood#get-started), plus `wasm-ld` for WebAssembly.
 
 ```sh
@@ -43,11 +56,14 @@ Add `?diagram=nested&lib=bf` to the address to see one of the test diagrams, or 
 
 ## Examples
 
-The packages aren't on npm yet, so the examples leave their imports out. Everything for React comes from [packages/react](packages/react), and `Flow`, `layout` and the rest that works without React from [packages/core](packages/core), as does `style.css`, which every diagram needs. [examples/gallery](examples/gallery) is an app in this repository that uses both.
+Everything for React comes from `@grunewaldlabs/blood-flow`, and `Flow`, `layout` and the rest that works without React from `@grunewaldlabs/blood-flow-core`. [examples/gallery](examples/gallery) is an app that uses both.
 
 ### React
 
 ```tsx
+import { addEdge, BloodFlow, useEdgesState, useNodesState } from '@grunewaldlabs/blood-flow';
+import '@grunewaldlabs/blood-flow/style.css';
+
 const initialNodes = [
   { id: 'a', position: { x: 0, y: 0 }, data: { label: 'Order received' } },
   { id: 'b', position: { x: 0, y: 120 }, data: { label: 'Pack' } },
@@ -73,6 +89,8 @@ Props, node and edge fields, and CSS classes use React Flow's names. `ReactFlow`
 A node is any React component. Put a `Handle` wherever an edge may attach.
 
 ```tsx
+import { BloodFlow, Handle, type NodeProps } from '@grunewaldlabs/blood-flow';
+
 function Table({ data }: NodeProps<{ name: string; columns: string[] }>) {
   return (
     <div className="table">
@@ -165,7 +183,7 @@ const { layout, fitView } = useReactFlow();
 <button onClick={async () => { await layout({ direction: 'right', duration: 300 }); fitView(); }}>Tidy up</button>
 ```
 
-`flow.layout()` does the same without React, and `await layout(nodes, edges, options)` from `packages/core` works without a diagram on screen. It returns the nodes and the points that long edges should pass. Your own edge components receive their way as `route`; `getRoutedPath(type, props, props.route)` turns it into a path.
+`flow.layout()` does the same without React, and `await layout(nodes, edges, options)` from `@grunewaldlabs/blood-flow-core` works without a diagram on screen. It returns the nodes and the points that long edges should pass. Your own edge components receive their way as `route`; `getRoutedPath(type, props, props.route)` turns it into a path.
 
 ### Edges
 
@@ -193,6 +211,8 @@ Above that zoom the nodes are your components again. It is off unless you ask fo
 ### Your own edges, and resizing
 
 ```tsx
+import { BaseEdge, BloodFlow, EdgeLabelRenderer, getBezierPath, NodeResizer, reconnectEdge, useReactFlow } from '@grunewaldlabs/blood-flow';
+
 function Cut(props) {
   const { deleteElements } = useReactFlow();
   const [path, x, y] = getBezierPath(props);
@@ -216,6 +236,8 @@ With `onReconnect`, an edge's ends can be dragged to another handle. (Keep `edge
 ### Background, map and buttons
 
 ```tsx
+import { Background, BloodFlow, Controls, MiniMap, Panel } from '@grunewaldlabs/blood-flow';
+
 <BloodFlow …>
   <Background variant="dots" gap={20} />
   <MiniMap pannable zoomable />
@@ -224,11 +246,14 @@ With `onReconnect`, an edge's ends can be dragged to another handle. (Keep `edge
 </BloodFlow>
 ```
 
-The minimap is one canvas instead of an SVG element per node. Without React, `createBackground`, `createMiniMap` and `createControls` make the same things. For the look of React Flow's default theme, load `packages/core/theme.css` too.
+The minimap is one canvas instead of an SVG element per node. Without React, `createBackground`, `createMiniMap` and `createControls` make the same things. For the look of React Flow's default theme, load `@grunewaldlabs/blood-flow/theme.css` too.
 
 ### Your own viewport, and things drawn over the diagram
 
 ```tsx
+import { useState } from 'react';
+import { BloodFlow, ViewportPortal } from '@grunewaldlabs/blood-flow';
+
 const [viewport, setViewport] = useState({ x: 0, y: 0, zoom: 1 });
 
 <BloodFlow nodes={nodes} viewport={viewport} onViewportChange={setViewport} panOnScroll>
@@ -239,6 +264,9 @@ const [viewport, setViewport] = useState({ x: 0, y: 0, zoom: 1 });
 ### Without React
 
 ```ts
+import { createHandle, Flow, renderNodes } from '@grunewaldlabs/blood-flow-core';
+import '@grunewaldlabs/blood-flow-core/style.css';
+
 let nodes = [{ id: 'a', position: { x: 0, y: 0 }, data: { label: 'A' } }, { id: 'b', position: { x: 200, y: 80 }, data: { label: 'B' } }];
 const flow = await Flow.create(document.getElementById('diagram'), {
   onNodesChange: (changes) => flow.setNodes((nodes = changes.applyTo(nodes))),
@@ -256,12 +284,15 @@ flow.fitView();
 `<BloodFlow>` renders to HTML with React's server functions: nodes and edges, your own types of both, arranged by `autoLayout` if you use it. In the browser the same picture stays up until the live diagram takes over.
 
 ```tsx
+import { BloodFlow, ready } from '@grunewaldlabs/blood-flow';
+import { renderToString } from 'react-dom/server';
+
 await ready();   // once, before the first render: it loads the core that works out the edges
 
 renderToString(<BloodFlow nodes={nodes} edges={edges} width={800} height={500} fitView />);
 ```
 
-A server can't measure, so give nodes a `width` and `height`, and `handles` if their edges should show. `fitView` needs the diagram's own `width` and `height`. If your server code is bundled, tell `ready` where the core is: pass it the address of `packages/core/core.wasm`. With `autoLayout`, every node that isn't a group needs a `width` and `height`, or the picture is left to the browser. Hooks such as `useInternalNode` and `useNodes` work in your nodes and edges there too.
+A server can't measure, so give nodes a `width` and `height`, and `handles` if their edges should show. `fitView` needs the diagram's own `width` and `height`. If your server code is bundled, tell `ready` where the core is: pass it the address of `@grunewaldlabs/blood-flow-core/core.wasm`. With `autoLayout`, every node that isn't a group needs a `width` and `height`, or the picture is left to the browser. Hooks such as `useInternalNode` and `useNodes` work in your nodes and edges there too.
 
 ### In Blood's own UI
 
