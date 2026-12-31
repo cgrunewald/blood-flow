@@ -61,14 +61,14 @@ Everything for React comes from `@grunewaldlabs/blood-flow`, and `Flow`, `layout
 ### React
 
 ```tsx
-import { addEdge, BloodFlow, useEdgesState, useNodesState } from '@grunewaldlabs/blood-flow';
+import { addEdge, BloodFlow, type Edge, useEdgesState, useNodesState } from '@grunewaldlabs/blood-flow';
 import '@grunewaldlabs/blood-flow/style.css';
 
 const initialNodes = [
   { id: 'a', position: { x: 0, y: 0 }, data: { label: 'Order received' } },
   { id: 'b', position: { x: 0, y: 120 }, data: { label: 'Pack' } },
 ];
-const initialEdges = [{ id: 'ab', source: 'a', target: 'b', label: 'paid', markerEnd: { type: 'arrowclosed' } }];
+const initialEdges: Edge[] = [{ id: 'ab', source: 'a', target: 'b', label: 'paid', markerEnd: { type: 'arrowclosed' } }];
 
 export function Diagram() {
   const [nodes, , onNodesChange] = useNodesState(initialNodes);
@@ -211,9 +211,9 @@ Above that zoom the nodes are your components again. It is off unless you ask fo
 ### Your own edges, and resizing
 
 ```tsx
-import { BaseEdge, BloodFlow, EdgeLabelRenderer, getBezierPath, NodeResizer, reconnectEdge, useReactFlow } from '@grunewaldlabs/blood-flow';
+import { BaseEdge, BloodFlow, EdgeLabelRenderer, type EdgeProps, getBezierPath, type NodeProps, NodeResizer, reconnectEdge, useReactFlow } from '@grunewaldlabs/blood-flow';
 
-function Cut(props) {
+function Cut(props: EdgeProps) {
   const { deleteElements } = useReactFlow();
   const [path, x, y] = getBezierPath(props);
   return (
@@ -226,7 +226,7 @@ function Cut(props) {
     </>
   );
 }
-const Note = ({ data, selected }) => <div><NodeResizer isVisible={selected} minWidth={80} />{data.text}</div>;
+const Note = ({ data, selected }: NodeProps<{ text: string }>) => <div><NodeResizer isVisible={selected} minWidth={80} />{data.text}</div>;
 
 <BloodFlow edgeTypes={{ cut: Cut }} nodeTypes={{ note: Note }} onReconnect={(edge, c) => setEdges((es) => reconnectEdge(edge, c, es))} … />
 ```
@@ -268,7 +268,8 @@ import { createHandle, Flow, renderNodes } from '@grunewaldlabs/blood-flow-core'
 import '@grunewaldlabs/blood-flow-core/style.css';
 
 let nodes = [{ id: 'a', position: { x: 0, y: 0 }, data: { label: 'A' } }, { id: 'b', position: { x: 200, y: 80 }, data: { label: 'B' } }];
-const flow = await Flow.create(document.getElementById('diagram'), {
+const flow = await Flow.create(document.getElementById('diagram')!, {
+  fitView: true,
   onNodesChange: (changes) => flow.setNodes((nodes = changes.applyTo(nodes))),
 });
 renderNodes(flow, (el, { node }) => {
@@ -276,7 +277,6 @@ renderNodes(flow, (el, { node }) => {
 });
 flow.setNodes(nodes);
 flow.setEdges([{ id: 'ab', source: 'a', target: 'b' }]);
-flow.fitView();
 ```
 
 ### On a server
