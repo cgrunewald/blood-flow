@@ -18,6 +18,8 @@ const step = (text) => console.log(`\n── ${text}`);
 if (!/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(version ?? '')) stop('say which version, such as: scripts/publish-npm.sh 0.1.0 [--publish]');
 const odd = args.filter((a) => a !== version && a !== '--publish');
 if (odd.length) stop(`I don't know ${odd.join(' ')}`);
+/** npm quits when it finds no browser to open. With this it shows the link, for the login and for confirming a publish, and waits. */
+const NO_BROWSER = '--browser=false';
 /** A version such as 0.2.0-beta.1 must not become what `npm install` picks. */
 const channel = version.includes('-') ? 'next' : 'latest';
 
@@ -26,7 +28,10 @@ if (publish) {
   if (read('git', ['status', '--porcelain']).text) stop('there are changes that are not committed. What is on npm should be in the history.');
   run('git', ['fetch', '--quiet', 'origin', 'main']);
   if (!read('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/main']).ok) stop('this commit is not on origin/main yet. Push it first.');
-  if (!read('npm', ['whoami']).ok) run('npm', ['login']);
+  if (!read('npm', ['whoami']).ok) {
+    console.log('Open the link below in any browser, on any device. This goes on by itself once you have logged in.');
+    try { run('npm', ['login', NO_BROWSER]); } catch { stop('the npm login did not finish. Run the same command again for a new link.'); }
+  }
   const who = read('npm', ['whoami']).text;
   const members = read('npm', ['org', 'ls', ORG, who, '--json']);
   if (!members.ok || !members.text.includes(`"${who}"`)) stop(`${who} is not in the npm organisation ${ORG}, or npm wouldn't say. ${members.error}`);
@@ -119,6 +124,7 @@ for (const p of packages) {
   if (there.text === p.integrity) { console.log(`${p.name}@${version} is there already`); continue; }
   if (there.text) stop(`${p.name}@${version} is on npm with other contents. A version can't be replaced, so choose a new one.`);
   if (!there.ok && !there.error.includes('E404')) stop(`npm can't be asked about ${p.name}: ${there.error}`);
-  run('npm', ['publish', p.tarball, '--access', 'public', '--tag', channel]);
+  try { run('npm', ['publish', p.tarball, '--access', 'public', '--tag', channel, NO_BROWSER]); }
+  catch { stop(`npm did not take ${p.name}@${version}; its reason is above. The same command again goes on from here.`); }
 }
 console.log(`\nPublished: https://www.npmjs.com/package/${REACT}\nTo mark the commit: git tag v${version} && git push origin v${version}`);
